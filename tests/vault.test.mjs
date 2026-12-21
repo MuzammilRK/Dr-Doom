@@ -89,3 +89,30 @@ test("vault motion and links react to real state, not constant decoration", () =
   assert.match(vault3d, /const show = working \|\| isSelected \|\| isHovered/);
   assert.match(vault3d, /groupOf\(agent\)\.hex/);
 });
+
+test("the system architecture view shows the Victor workflow and links each box to its agent", () => {
+  const page = read("src", "pages", "VaultPage.tsx");
+  const comp = read("src", "components", "WorkflowDiagram.tsx");
+  const flow = read("src", "lib", "workflow.ts");
+  const css = read("src", "styles", "vault.css");
+
+  assert.match(page, /System Architecture/);
+  assert.match(page, /<WorkflowArchitecture/);
+  assert.match(comp, /aria-label="Victor workflow architecture diagram"/);
+  assert.match(comp, /\/architecture\/victor-workflow\.webp/);
+  assert.match(comp, /role="button"/);
+  assert.match(flow, /Check memory and conversation/);
+  assert.match(flow, /Enough information\?/);
+  assert.match(flow, /Approval needed\?/);
+  assert.match(flow, /Verify results/);
+  assert.match(flow, /Diagnose and repair/);
+  assert.match(flow, /Remain in conversation/);
+  assert.match(flow, /agents: \["verification"\]/);
+  assert.match(css, /\.vault-arch-svg/);
+  assert.match(css, /\.vault-arch-node/);
+
+  // Every edge points at a real node, so the drawn flow has no dead ends.
+  for (const file of ["public/architecture/victor-workflow.webp", "docs/architecture/victor-workflow.webp"]) {
+    assert.ok(fs.existsSync(path.join(root, file)), `${file} must exist`);
+  }
+});

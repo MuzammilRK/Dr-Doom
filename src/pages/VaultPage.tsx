@@ -13,11 +13,13 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  Workflow,
   Wrench,
   X,
 } from "lucide-react";
 import { useApp } from "../state/AppContext";
 import { Vault3D } from "../components/Vault3D";
+import { WorkflowArchitecture } from "../components/WorkflowDiagram";
 import { Button, Card, Chip, PageHeader, timeAgo } from "../components/UI";
 import type { AgentInfo, Task } from "../lib/types";
 import {
@@ -31,12 +33,13 @@ import {
   stateTone,
 } from "../lib/agents";
 
-type View = "vault" | "directory" | "graph" | "performance";
+type View = "vault" | "directory" | "graph" | "architecture" | "performance";
 
 const VIEWS: { id: View; label: string; icon: typeof LayoutGrid }[] = [
   { id: "vault", label: "Visual Vault", icon: Sparkles },
   { id: "directory", label: "Agent Directory", icon: LayoutGrid },
   { id: "graph", label: "Collaboration Graph", icon: Network },
+  { id: "architecture", label: "System Architecture", icon: Workflow },
   { id: "performance", label: "Agent Performance", icon: Gauge },
 ];
 
@@ -122,7 +125,7 @@ export function VaultPage() {
         </div>
       </div>
 
-      {view !== "vault" && (
+      {view !== "vault" && view !== "architecture" && (
         <div className="row wrap" style={{ marginBottom: 14, gap: 8 }}>
           <span className="hint">Group</span>
           <Chip tone={groupFilter === "all" ? "orange" : ""} selected={groupFilter === "all"} onClick={() => setGroupFilter("all")}>
@@ -225,6 +228,15 @@ export function VaultPage() {
           flows={flows}
           selected={selected}
           onSelect={setSelected}
+        />
+      )}
+
+      {view === "architecture" && (
+        <WorkflowArchitecture
+          agents={agents}
+          onSelectAgent={(id) => {
+            if (agents.some((a) => a.id === id)) setSelected(id);
+          }}
         />
       )}
 

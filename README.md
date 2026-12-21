@@ -57,6 +57,16 @@ The data file `radha-data.json`, IPC channel names and `window.radha` stay the s
 - [docs/VISION.md](docs/VISION.md) — camera, gestures and voice
 - [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) — sources and services
 
+## Architecture
+
+Victor runs every request through one flow: read the memory and the conversation, check the available capabilities,
+ask for a missing detail, build a plan, check permissions, pause for approval when it is needed, select the specialist
+agents, run the task steps, verify the result, repair it when it is wrong, report completion and stay in the conversation.
+
+The same flow is in the Agent Vault under **System Architecture**, where each box links to the agent that runs it.
+
+![Victor workflow](docs/architecture/victor-workflow.webp)
+
 ## Brand note
 
 "Dr Doom" and "Victor von Doom" are strongly linked to a Marvel character. Use this as an internal development name. Check trademark and branding clearance before public or commercial release, and do not use Marvel logos or character artwork.
