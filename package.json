@@ -1,0 +1,89 @@
+{
+  "name": "radha-gpt",
+  "productName": "Dr Doom",
+  "version": "1.0.0",
+  "description": "Dr Doom - Your Personal AI System, with Victor as the voice assistant",
+  "private": true,
+  "main": "electron/main.cjs",
+  "author": "Dr Doom Team",
+  "license": "MIT",
+  "scripts": {
+    "dev": "concurrently -k \"vite --host 127.0.0.1\" \"wait-on http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
+    "build": "tsc --noEmit && vite build",
+    "test": "node --test tests/",
+    "start": "electron .",
+    "pack": "npm run build && electron-builder --win"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "^1.4.0",
+    "@napi-rs/canvas": "^0.1.100",
+    "canvas-confetti": "^1.9.3",
+    "docx": "^9.5.1",
+    "ffmpeg-static": "^5.3.0",
+    "framer-motion": "^12.23.12",
+    "lucide-react": "^0.468.0",
+    "mammoth": "^1.10.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^5.7.284",
+    "pptxgenjs": "^3.12.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "recharts": "^3.2.1",
+    "sherpa-onnx-node": "^2.0.4",
+    "tesseract.js": "^6.0.1",
+    "three": "^0.185.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@types/three": "^0.185.0",
+    "@vitejs/plugin-react": "^5.0.4",
+    "concurrently": "^9.2.1",
+    "cross-env": "^10.0.0",
+    "electron": "^38.2.0",
+    "electron-builder": "^26.0.12",
+    "typescript": "^5.9.2",
+    "vite": "^7.1.7",
+    "wait-on": "^8.0.4"
+  },
+  "build": {
+    "appId": "com.drdoom.desktop",
+    "productName": "Dr Doom",
+    "directories": {
+      "output": "release"
+    },
+    "asarUnpack": [
+      "node_modules/tesseract.js/**",
+      "node_modules/tesseract.js-core/**",
+      "node_modules/@napi-rs/canvas*/**",
+      "node_modules/ffmpeg-static/**",
+      "node_modules/sherpa-onnx-node/**",
+      "node_modules/sherpa-onnx-win-x64/**",
+      "electron/ocr-data/**",
+      "electron/models/**",
+      "electron/tts.ps1",
+      "electron/voices.ps1"
+    ],
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "system automation/freefall-main/freefall-main/src",
+        "to": "freefall/src"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    }
+  }
+}

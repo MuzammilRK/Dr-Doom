@@ -1,0 +1,279 @@
+/* ————— System control ————— */
+
+.console-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.console-input {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 8px;
+  border-radius: 16px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-soft);
+}
+.console-input .input {
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  padding: 8px 4px;
+  font-size: 14.5px;
+}
+.console-input .input:focus {
+  box-shadow: none;
+}
+.console-input .mic-btn {
+  width: 38px;
+  height: 38px;
+  background: var(--card);
+  border: 1px solid var(--line-strong);
+}
+.console-input .btn.primary {
+  padding: 10px 16px;
+  border-radius: 11px;
+}
+
+.console-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 12px;
+}
+.suggest {
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px dashed var(--line-strong);
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.18s, color 0.18s, background 0.18s;
+}
+.suggest:hover {
+  border-color: var(--orange);
+  color: var(--orange-deep);
+  background: var(--orange-soft);
+}
+.suggest:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.console-result {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  margin-top: 14px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  border: 1px solid transparent;
+}
+.console-result svg {
+  flex: none;
+  margin-top: 2px;
+}
+.console-result.ok {
+  background: color-mix(in srgb, var(--teal) 10%, transparent);
+  border-color: color-mix(in srgb, var(--teal) 26%, transparent);
+  color: var(--ink-soft);
+}
+.console-result.ok svg {
+  color: var(--teal);
+}
+.console-result.fail {
+  background: color-mix(in srgb, var(--coral) 9%, transparent);
+  border-color: color-mix(in srgb, var(--coral) 26%, transparent);
+  color: var(--ink-soft);
+}
+.console-result.fail svg {
+  color: var(--coral);
+}
+
+.log {
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.log-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px;
+}
+.log-row:last-child {
+  border-bottom: none;
+}
+.log-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--muted);
+}
+.log-dot.ok {
+  background: var(--teal);
+}
+.log-dot.error {
+  background: var(--coral);
+}
+.log-dot.denied {
+  background: var(--sun);
+}
+.log-title {
+  font-weight: 650;
+  font-size: 12.8px;
+}
+.log-detail {
+  color: var(--muted);
+  font-size: 11.6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.log-time {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.level-tag {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 3px 8px;
+  border-radius: 6px;
+  white-space: nowrap;
+  background: var(--bg-soft);
+  color: var(--muted);
+}
+.level-tag.safe {
+  background: color-mix(in srgb, var(--teal) 13%, transparent);
+  color: var(--teal);
+}
+.level-tag.sensitive {
+  background: color-mix(in srgb, var(--sun) 22%, transparent);
+  color: #8a6200;
+}
+.level-tag.high {
+  background: color-mix(in srgb, var(--coral) 13%, transparent);
+  color: var(--coral);
+}
+.level-tag.blocked {
+  background: var(--bg-deep);
+  color: var(--muted);
+}
+
+.check-list {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+}
+.check-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.check-row:last-child {
+  border-bottom: none;
+}
+.check-row strong {
+  color: var(--ink);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.level-list {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.level-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+  line-height: 1.5;
+}
+.level-row .level-tag {
+  margin-top: 1px;
+}
+
+.skill-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.skill-row:last-child {
+  border-bottom: none;
+}
+.skill-icon {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--bg-soft);
+  color: var(--ink-soft);
+}
+.skill-icon.safe {
+  background: color-mix(in srgb, var(--teal) 12%, transparent);
+  color: var(--teal);
+}
+.skill-icon.sensitive {
+  background: color-mix(in srgb, var(--sun) 20%, transparent);
+  color: #a87a00;
+}
+.skill-icon.high {
+  background: color-mix(in srgb, var(--coral) 12%, transparent);
+  color: var(--coral);
+}
+.skill-name {
+  font-size: 12.8px;
+  font-weight: 650;
+}
+.skill-example {
+  font-size: 11.4px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.group-label {
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.pending-card {
+  border-color: color-mix(in srgb, var(--sun) 40%, transparent);
+  background: color-mix(in srgb, var(--sun) 6%, var(--card));
+}
+.pending-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+}

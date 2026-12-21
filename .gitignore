@@ -1,0 +1,33 @@
+# Dependencies and build output
+node_modules/
+dist/
+release/
+*.log
+
+# Local configuration and secrets
+.env
+.env.local
+.env.*.local
+
+# Local data and tool folders
+.freebuff/
+.cloud-attachments/
+radha-data.json
+
+# Large model and OCR data files (not kept in git)
+electron/models/
+electron/ocr-data/
+
+# Local downloads and third-party archives
+repo/
+oracleJdk-27/
+computer vision/
+cursor control/
+system automation/
+user ai agents/
+
+# OS and editor files
+Thumbs.db
+.DS_Store
+.vscode/
+.idea/
