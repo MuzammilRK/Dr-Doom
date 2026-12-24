@@ -109,3 +109,20 @@ Output:
 - `android/app/build/outputs/apk/release/app-release.apk`
 
 See `docs/APK_RELEASE.md` for signing and install steps.
+
+## Build on another device
+
+The build output and `android/local.properties` are not in git (they are
+machine-specific). To build on a new device:
+
+1. Install JDK 17 or newer (Android Studio JBR 21 works) and the Android SDK
+   with platform `android-36.1` and build-tools.
+2. Set `JAVA_HOME` to the JDK and `ANDROID_HOME` to the SDK, or create
+   `android/local.properties` with `sdk.dir=/path/to/sdk` (forward slashes).
+   See `android/local.properties.example`.
+3. Run `powershell -ExecutionPolicy Bypass -File scripts/setup-android.ps1`
+   (Windows) to create `local.properties` and check the tools.
+4. Run the build commands above from `android/`.
+
+The Gradle wrapper downloads Gradle 9.4.1 on the first run, so the first
+build needs network access.

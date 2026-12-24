@@ -1,0 +1,7 @@
+# Copy this file to local.properties and set sdk.dir to your Android SDK.
+# On Windows use forward slashes, for example:
+# sdk.dir=C:/Users/YourName/AppData/Local/Android/Sdk
+#
+# If local.properties is missing, Gradle also reads the ANDROID_HOME or
+# ANDROID_SDK_ROOT environment variable, so you can skip this file.
+sdk.dir=
