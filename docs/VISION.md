@@ -54,9 +54,11 @@ the gestures:
 - "next screen", "go back"
 - "Victor, look at this" — takes one picture and sends it to the model
 
-Speech out uses ElevenLabs. The build key is in `electron/config.cjs`;
-set `ELEVENLABS_API_KEY` to override it. Without a key Victor uses the Windows
-voice. Speech-to-text (the microphone button) runs on this PC with sherpa-onnx
+Speech out uses ElevenLabs. No key is stored in the source code. Set
+`ELEVENLABS_API_KEY` in the environment or enter a key in Settings. Without a
+key Victor uses the Windows voice. An older key that was once in
+`electron/config.cjs` must be revoked or rotated in the ElevenLabs account,
+and the old saved build key is cleared from profiles automatically. Speech-to-text (the microphone button) runs on this PC with sherpa-onnx
 and the Whisper small model in `electron/models/whisper-small`. It uses no
 cloud service and no credits, and it only fills the input box. A model picture
 needs a model key (Settings → AI model). Without one, Victor says so and the

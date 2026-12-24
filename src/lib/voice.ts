@@ -1,9 +1,128 @@
 import { bridge } from "./bridge";
+import { createAdaptiveVad } from "./audio/vadCore.mjs";
+import { recordSpeakerCheck, recordTranscript } from "./audio/telemetry";
+import { acquireMic, subscribeMicStatus, type MicLease } from "./audio/micManager";
+
+import { micErrorMessage } from "./audio/capture";
+export { createMicCapture, micCaptureActive, listMicrophones } from "./audio/capture";
+export { micErrorMessage };
+export type { MicSettings } from "./audio/capture";
 
 export type VoiceState = "idle" | "activated" | "listening" | "thinking" | "speaking" | "paused" | "offline";
 
 /** Shared signal that the 3D orb reads every frame. No React re-render needed. */
 export const orbSignal: { amplitude: number; state: VoiceState } = { amplitude: 0, state: "idle" };
+
+/* ————— Shared TTS status and voice notices ————— */
+
+export type TtsProvider = "none" | "elevenlabs" | "windows" | "windows-selected" | "silent";
+
+export interface TtsStatus {
+  provider: TtsProvider;
+  speaking: boolean;
+  connected: boolean;
+  reason: string;
+  message: string;
+  voiceId: string;
+  fallbackEnabled: boolean;
+}
+
+export interface VoiceNotice {
+  id: string;
+  text: string;
+  tone: "ok" | "warn" | "error" | "info";
+  sticky?: boolean;
+  resolve?: boolean;
+}
+
+let ttsStatus: TtsStatus = {
+  provider: "none",
+  speaking: false,
+  connected: false,
+  reason: "",
+  message: "",
+  voiceId: "",
+  fallbackEnabled: false,
+};
+
+const ttsListeners = new Set<(status: TtsStatus) => void>();
+const voiceNoticeListeners = new Set<(notice: VoiceNotice) => void>();
+
+export function ttsStatusNow(): TtsStatus {
+  return ttsStatus;
+}
+
+export function subscribeTts(cb: (status: TtsStatus) => void): () => void {
+  ttsListeners.add(cb);
+  cb(ttsStatus);
+  return () => {
+    ttsListeners.delete(cb);
+  };
+}
+
+export function subscribeVoiceNotices(cb: (notice: VoiceNotice) => void): () => void {
+  voiceNoticeListeners.add(cb);
+  return () => {
+    voiceNoticeListeners.delete(cb);
+  };
+}
+
+function setTtsStatus(patch: Partial<TtsStatus>) {
+  ttsStatus = { ...ttsStatus, ...patch };
+  ttsListeners.forEach((cb) => {
+    try {
+      cb(ttsStatus);
+    } catch {
+      /* ignore */
+    }
+  });
+}
+
+/** Used by Settings and startup after a real ElevenLabs status check. */
+export function setTtsConnection(info: { connected: boolean; reason?: string; message?: string; provider?: TtsProvider; voiceId?: string }) {
+  const provider: TtsProvider = info.provider || (info.connected ? "elevenlabs" : "silent");
+  setTtsStatus({
+    connected: !!info.connected,
+    provider,
+    reason: info.reason || (info.connected ? "connected" : ""),
+    message: info.message || "",
+    ...(info.voiceId ? { voiceId: info.voiceId } : {}),
+  });
+  if (info.connected) emitVoiceNotice({ id: "voice-elevenlabs", text: "", tone: "ok", resolve: true, sticky: false });
+}
+
+function emitVoiceNotice(notice: VoiceNotice) {
+  voiceNoticeListeners.forEach((cb) => {
+    try {
+      cb(notice);
+    } catch {
+      /* ignore */
+    }
+  });
+}
+
+export const ELEVEN_NOTICE_ID = "voice-elevenlabs";
+export const FALLBACK_NOTICE_ID = "voice-fallback";
+
+const REASON_TEXT: Record<string, string> = {
+  "no-key": "no API key is set",
+  "invalid-key": "the API key is invalid",
+  "insufficient-credits": "credits are used up",
+  forbidden: "the account or voice is not allowed",
+  "invalid-voice": "the voice ID is invalid",
+  "invalid-model": "the model is not available",
+  "rate-limited": "the rate limit was reached",
+  "service-error": "the service is unavailable",
+  network: "there is no connection",
+  "empty-audio": "no audio arrived",
+  "windows-selected": "a Windows voice is selected",
+};
+
+function reasonLabel(reason: string) {
+  return REASON_TEXT[reason] || reason || "voice failed";
+}
+
+/* ————— Audio playback ————— */
 
 let audioCtx: AudioContext | null = null;
 let currentAudio: HTMLAudioElement | null = null;
@@ -11,10 +130,11 @@ let analyser: AnalyserNode | null = null;
 let ampRaf = 0;
 let fakeAmpTimer: number | null = null;
 let currentAbort: (() => void) | null = null;
+let currentStreamId = "";
 
 function context(): AudioContext {
   if (!audioCtx) audioCtx = new AudioContext();
-  if (audioCtx.state === "suspended") audioCtx.resume();
+  if (audioCtx.state === "suspended") audioCtx.resume().catch(() => undefined);
   return audioCtx;
 }
 
@@ -58,12 +178,31 @@ function simulateSpeechEnvelope(active: () => boolean) {
 export function stopSpeaking() {
   if (currentAbort) currentAbort();
   currentAbort = null;
+  if (currentStreamId) {
+    const id = currentStreamId;
+    currentStreamId = "";
+    const pending = pendingStreams.get(id);
+    pendingStreams.delete(id);
+    // Resolve the waiting stream promise at once so the voice loop never hangs
+    // after an interruption or a stop command.
+    if (pending?.onEnd) pending.onEnd({ ok: false, reason: "cancelled", error: "Speech was cancelled." });
+    try {
+      const cancelPromise = bridge().speakCancel?.(id);
+      if (cancelPromise) void cancelPromise.catch(() => undefined);
+    } catch {
+      /* ignore */
+    }
+  }
   if (currentAudio) {
-    currentAudio.pause();
-    currentAudio.src = "";
+    try {
+      currentAudio.pause();
+      currentAudio.src = "";
+    } catch {
+      /* ignore */
+    }
     currentAudio = null;
   }
-  if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+  if (typeof window !== "undefined" && "speechSynthesis" in window) window.speechSynthesis.cancel();
   if (fakeAmpTimer) {
     window.clearInterval(fakeAmpTimer);
     fakeAmpTimer = null;
@@ -71,18 +210,18 @@ export function stopSpeaking() {
   cancelAnimationFrame(ampRaf);
   orbSignal.amplitude = 0;
   if (orbSignal.state === "speaking") orbSignal.state = "idle";
+  if (ttsStatus.speaking) setTtsStatus({ speaking: false });
 }
 
 function pickWindowsVoice(voiceId?: string): SpeechSynthesisVoice | null {
+  if (!("speechSynthesis" in window)) return null;
   const voices = window.speechSynthesis.getVoices();
   if (!voices.length) return null;
   if (voiceId) {
     const match = voices.find((v) => v.voiceURI === voiceId || v.name === voiceId);
     if (match) return match;
   }
-  const preferred = [
-    /david/i, /mark/i, /ravi/i, /george/i, /guy/i, /ryan/i, /male/i, /en-gb/i, /en-us/i,
-  ];
+  const preferred = [/david/i, /mark/i, /ravi/i, /george/i, /guy/i, /ryan/i, /male/i, /en-gb/i, /en-us/i];
   for (const re of preferred) {
     const found = voices.find((v) => re.test(v.name) || re.test(v.voiceURI));
     if (found) return found;
@@ -97,7 +236,7 @@ function speakWithWindows(text: string, speed = 1): Promise<void> {
       return;
     }
     const utter = new SpeechSynthesisUtterance(text);
-    utter.voice = pickWindowsVoice();
+    utter.voice = pickWindowsVoice("Microsoft David");
     utter.rate = Math.min(1.6, Math.max(0.6, speed));
     utter.pitch = 1.0;
     const active = { done: false };
@@ -119,13 +258,7 @@ function speakWithWindows(text: string, speed = 1): Promise<void> {
   });
 }
 
-export interface SpeakOptions {
-  voiceId?: string;
-  speed?: number;
-  onFallback?: (info?: { reason?: string; message?: string; voice?: string }) => void;
-}
-
-/** Play base64 audio from the main process and drive the orb level. */
+/** Play complete base64 audio from the main process and drive the orb level. */
 async function playAudio(audioBase64: string, mime: string): Promise<void> {
   const bytes = atob(audioBase64);
   const buffer = new Uint8Array(bytes.length);
@@ -148,7 +281,11 @@ async function playAudio(audioBase64: string, mime: string): Promise<void> {
     audio.onended = done;
     audio.onerror = done;
     currentAbort = () => {
-      audio.pause();
+      try {
+        audio.pause();
+      } catch {
+        /* already stopped */
+      }
       done();
     };
     audio.play().catch(done);
@@ -156,11 +293,332 @@ async function playAudio(audioBase64: string, mime: string): Promise<void> {
   });
 }
 
-// Victor uses male voices only. Every ElevenLabs choice falls back to a
-// male offline voice on this PC.
-function localVoiceFor(voiceId?: string): string {
-  if (voiceId && voiceId.startsWith("win:")) return voiceId.slice(4);
-  return "Microsoft David";
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64 || "");
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/* ————— Streaming speech playback (ElevenLabs /stream) ————— */
+
+interface PendingStream {
+  onChunk?: (bytes: Uint8Array) => void;
+  onEnd?: (end: { ok: boolean; reason?: string; error?: string }) => void;
+}
+
+const pendingStreams = new Map<string, PendingStream>();
+let streamEventsBound = false;
+
+function bindStreamEvents() {
+  if (streamEventsBound) return;
+  streamEventsBound = true;
+  try {
+    bridge().onEvent((event) => {
+      if (event.type === "voice:stream-chunk") {
+        const p = pendingStreams.get(event.streamId);
+        if (p?.onChunk) p.onChunk(base64ToBytes(event.audio));
+      } else if (event.type === "voice:stream-end") {
+        const p = pendingStreams.get(event.streamId);
+        pendingStreams.delete(event.streamId);
+        if (p?.onEnd) p.onEnd({ ok: !!event.ok, reason: event.reason, error: event.error });
+      }
+    });
+  } catch {
+    streamEventsBound = false;
+  }
+}
+
+interface StreamPlayer {
+  push: (bytes: Uint8Array) => void;
+  endInput: (ok: boolean) => void;
+  cancel: () => void;
+  done: Promise<void>;
+}
+
+/**
+ * Audio player that starts as the first bytes arrive. It uses MediaSource so
+ * the browser can play the mp3 stream while more bytes are still coming. If
+ * MediaSource or an append fails, it keeps the bytes and plays one blob at
+ * the end instead, so speech is never lost.
+ */
+function createStreamPlayer(mime: string): StreamPlayer {
+  const ctx = context();
+  const audio = new Audio();
+  const src = ctx.createMediaElementSource(audio);
+  analyser = ctx.createAnalyser();
+  analyser.fftSize = 256;
+  src.connect(analyser);
+  analyser.connect(ctx.destination);
+  currentAudio = audio;
+
+  const canUseMse = typeof MediaSource !== "undefined" && MediaSource.isTypeSupported(mime);
+  const blobParts: BlobPart[] = [];
+  const queue: Uint8Array[] = [];
+  let media: MediaSource | null = null;
+  let source: SourceBuffer | null = null;
+  let objectUrl = "";
+  let mseBroken = !canUseMse;
+  let inputDone = false;
+  let inputOk = true;
+  let started = false;
+  let finished = false;
+  let resolveDone!: () => void;
+  const done = new Promise<void>((resolve) => {
+    resolveDone = resolve;
+  });
+
+  const revoke = () => {
+    if (!objectUrl) return;
+    try {
+      URL.revokeObjectURL(objectUrl);
+    } catch {
+      /* already gone */
+    }
+    objectUrl = "";
+  };
+
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    revoke();
+    try {
+      audio.pause();
+      audio.src = "";
+    } catch {
+      /* ignore */
+    }
+    if (currentAudio === audio) currentAudio = null;
+    resolveDone();
+  };
+
+  const playBlob = () => {
+    if (finished) return;
+    try {
+      revoke();
+      objectUrl = URL.createObjectURL(new Blob(blobParts, { type: mime }));
+      audio.src = objectUrl;
+      audio.onended = finish;
+      audio.onerror = finish;
+      tickAnalyser(() => !audio.paused && !audio.ended);
+      audio.play().catch(finish);
+      currentAbort = finish;
+    } catch {
+      finish();
+    }
+  };
+
+  const pump = () => {
+    if (mseBroken || !source || source.updating) return;
+    if (!queue.length) {
+      if (inputDone && media && media.readyState === "open") {
+        try {
+          media.endOfStream();
+        } catch {
+          /* stream already closed */
+        }
+      }
+      return;
+    }
+    const chunk = queue.shift()!;
+    try {
+      source.appendBuffer(chunk as unknown as BufferSource);
+    } catch {
+      mseBroken = true;
+      queue.length = 0;
+      if (inputDone) playBlob();
+    }
+  };
+
+  if (canUseMse) {
+    try {
+      media = new MediaSource();
+      objectUrl = URL.createObjectURL(media);
+      audio.src = objectUrl;
+      audio.onended = finish;
+      audio.onerror = () => {
+        if (!finished && inputDone) {
+          mseBroken = true;
+          playBlob();
+        }
+      };
+      media.addEventListener(
+        "sourceopen",
+        () => {
+          if (finished || !media) return;
+          try {
+            source = media.addSourceBuffer(mime);
+            source.addEventListener("updateend", pump);
+            source.addEventListener("error", () => {
+              mseBroken = true;
+              if (inputDone) playBlob();
+            });
+            if (!started) {
+              started = true;
+              tickAnalyser(() => !audio.paused && !audio.ended);
+              audio.play().catch(() => undefined);
+            }
+            pump();
+            if (inputDone && !queue.length && !blobParts.length) finish();
+          } catch {
+            mseBroken = true;
+            if (inputDone) playBlob();
+          }
+        },
+        { once: true },
+      );
+      currentAbort = () => {
+        if (media && media.readyState === "open") {
+          try {
+            media.endOfStream();
+          } catch {
+            /* ignore */
+          }
+        }
+        finish();
+      };
+    } catch {
+      mseBroken = true;
+    }
+  }
+
+  currentAbort = currentAbort || finish;
+
+  return {
+    push(bytes: Uint8Array) {
+      if (finished) return;
+      blobParts.push(new Uint8Array(bytes) as unknown as BlobPart);
+      if (!mseBroken) {
+        queue.push(bytes);
+        if (source && !started) {
+          started = true;
+          tickAnalyser(() => !audio.paused && !audio.ended);
+          audio.play().catch(() => undefined);
+        }
+        pump();
+      }
+    },
+    endInput(ok: boolean) {
+      inputDone = true;
+      inputOk = ok;
+      if (!ok) {
+        finish();
+        return;
+      }
+      if (mseBroken) {
+        playBlob();
+        return;
+      }
+      if (!started) {
+        started = true;
+        tickAnalyser(() => !audio.paused && !audio.ended);
+        audio.play().catch(() => undefined);
+      }
+      pump();
+      if (media && media.readyState === "open" && source && !source.updating && !queue.length) {
+        try {
+          media.endOfStream();
+        } catch {
+          /* ignore */
+        }
+      }
+      // A stream that never delivers enough data must not hang the loop.
+      window.setTimeout(() => {
+        if (!finished && audio.paused && !audio.ended) finish();
+      }, 45000);
+    },
+    cancel() {
+      finish();
+    },
+    done,
+  };
+}
+
+async function playElevenStream(text: string, opts: SpeakOptions): Promise<{ ok: boolean; reason?: string; error?: string }> {
+  bindStreamEvents();
+  const streamId = `sp-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+  currentStreamId = streamId;
+  const player = createStreamPlayer("audio/mpeg");
+  let resolveEnd!: (end: { ok: boolean; reason?: string; error?: string }) => void;
+  const endPromise = new Promise<{ ok: boolean; reason?: string; error?: string }>((resolve) => {
+    resolveEnd = resolve;
+  });
+  pendingStreams.set(streamId, {
+    onChunk: (bytes) => player.push(bytes),
+    onEnd: (end) => {
+      if (end.ok) player.endInput(true);
+      else player.cancel();
+      resolveEnd(end);
+    },
+  });
+
+  let start:
+    | { ok: boolean; streamId?: string; reason?: string; error?: string; message?: string; provider?: string; voice?: string; model?: string }
+    | null = null;
+  try {
+    const streamSpeech = bridge().speakStream;
+    if (!streamSpeech) throw new Error("Streaming speech is not available in this window.");
+    start = await streamSpeech({
+      streamId,
+      text,
+      voiceId: opts.voiceId,
+      speed: opts.speed,
+      model: opts.model,
+      stability: opts.stability,
+      similarity: opts.similarity,
+      style: opts.style,
+    });
+  } catch (err) {
+    pendingStreams.delete(streamId);
+    player.cancel();
+    if (currentStreamId === streamId) currentStreamId = "";
+    return { ok: false, reason: "network", error: err instanceof Error ? err.message : "ElevenLabs did not answer." };
+  }
+  if (!start || !start.ok) {
+    pendingStreams.delete(streamId);
+    player.cancel();
+    if (currentStreamId === streamId) currentStreamId = "";
+    return {
+      ok: false,
+      reason: start?.reason || "api",
+      error: start?.error || start?.message || "ElevenLabs could not make the audio.",
+    };
+  }
+  const end = await endPromise;
+  if (currentStreamId === streamId) currentStreamId = "";
+  if (!end.ok) {
+    player.cancel();
+    return { ok: false, reason: end.reason || "api", error: end.error || "The ElevenLabs audio stream failed." };
+  }
+  await player.done;
+  return { ok: true };
+}
+
+/* ————— Central speak ————— */
+
+export interface SpeakOptions {
+  voiceId?: string;
+  speed?: number;
+  model?: string;
+  stability?: number;
+  similarity?: number;
+  style?: number;
+  fallbackEnabled?: boolean;
+  onFallback?: (info?: { reason?: string; message?: string; voice?: string }) => void;
+}
+
+export interface SpeakResult {
+  ok: boolean;
+  provider?: TtsProvider | "windows-browser";
+  reason?: string;
+  error?: string;
+}
+
+let speakDefaults: SpeakOptions = {};
+
+/** AppContext writes the current saved voice preferences here. */
+export function setSpeakDefaults(patch: SpeakOptions) {
+  speakDefaults = { ...speakDefaults, ...patch };
 }
 
 async function speakLocalVoice(text: string, voiceName: string, speed?: number): Promise<boolean> {
@@ -171,74 +629,129 @@ async function speakLocalVoice(text: string, voiceName: string, speed?: number):
       return true;
     }
   } catch {
-    /* use the browser voice below */
+    /* fall back to the browser voice below */
   }
   return false;
 }
 
 /**
- * Speak text. A Windows voice choice is spoken fully offline. An ElevenLabs
- * voice is used when the key and credits work; otherwise Victor falls back to
- * an offline Windows voice that matches the choice and says why.
+ * Speak text through the central TTS service.
+ * - A selected Windows voice (`win:…`) is spoken offline.
+ * - An ElevenLabs voice streams from the official /stream endpoint.
+ * - On failure Victor shows one clear error and stays silent, unless the user
+ *   explicitly turned on the Windows fallback.
  */
-export async function speak(text: string, opts: SpeakOptions = {}): Promise<void> {
+export async function speak(text: string, opts: SpeakOptions = {}): Promise<SpeakResult> {
   stopSpeaking();
   const clean = text.trim();
-  if (!clean) return;
+  if (!clean) return { ok: false, reason: "empty" };
+  const merged: SpeakOptions = { ...speakDefaults, ...opts };
+  const wanted = merged.voiceId || speakDefaults.voiceId || "";
+  const fallbackEnabled = merged.fallbackEnabled === true;
   orbSignal.state = "speaking";
+  setTtsStatus({ speaking: true, fallbackEnabled, voiceId: wanted, provider: ttsStatus.provider });
+
   const done = () => {
     orbSignal.amplitude = 0;
     if (orbSignal.state === "speaking") orbSignal.state = "idle";
+    setTtsStatus({ speaking: false });
   };
-  const wanted = opts.voiceId || "";
 
-  // 1. A chosen Windows voice: local only. No key and no network needed.
+  // 1. A chosen Windows voice: local only.
   if (wanted.startsWith("win:")) {
-    if (await speakLocalVoice(clean, wanted.slice(4), opts.speed)) {
+    setTtsStatus({ provider: "windows-selected", connected: false, reason: "windows-selected", message: "Windows offline voice is selected." });
+    if (await speakLocalVoice(clean, wanted.slice(4), merged.speed)) {
       done();
-      return;
+      return { ok: true, provider: "windows-selected" };
     }
-    await speakWithWindows(clean, opts.speed);
+    await speakWithWindows(clean, merged.speed);
     done();
-    return;
+    return { ok: true, provider: "windows-browser" };
   }
 
-  // 2. ElevenLabs when it can speak.
-  let fallback: { reason?: string; message?: string; voice?: string } | null = null;
-  try {
-    const res = await bridge().speak({ text: clean, voiceId: wanted, speed: opts.speed });
-    if (res.ok && res.audio) {
-      await playAudio(res.audio, res.mime || "audio/mpeg");
+  // 2. ElevenLabs streaming.
+  const res = await playElevenStream(clean, merged);
+  if (res.ok) {
+    setTtsStatus({
+      provider: "elevenlabs",
+      connected: true,
+      reason: "connected",
+      message: "",
+      voiceId: wanted,
+      fallbackEnabled,
+    });
+    emitVoiceNotice({ id: ELEVEN_NOTICE_ID, text: "", tone: "ok", resolve: true, sticky: false });
+    emitVoiceNotice({ id: FALLBACK_NOTICE_ID, text: "", tone: "ok", resolve: true, sticky: false });
+    done();
+    return { ok: true, provider: "elevenlabs" };
+  }
+  if (res.reason === "cancelled") {
+    done();
+    return { ok: false, reason: "cancelled" };
+  }
+
+  const reason = res.reason || "api";
+  const message = res.error || `ElevenLabs could not speak: ${reasonLabel(reason)}.`;
+
+  if (fallbackEnabled) {
+    const localName = "Microsoft David";
+    setTtsStatus({
+      provider: "windows",
+      connected: false,
+      reason,
+      message: `ElevenLabs unavailable (${reasonLabel(reason)}). Windows fallback is speaking.`,
+      fallbackEnabled: true,
+    });
+    emitVoiceNotice({ id: ELEVEN_NOTICE_ID, text: "", tone: "ok", resolve: true, sticky: false });
+    emitVoiceNotice({
+      id: FALLBACK_NOTICE_ID,
+      text: `ElevenLabs unavailable: ${reasonLabel(reason)}. Windows fallback is speaking.`,
+      tone: "warn",
+      sticky: false,
+    });
+    merged.onFallback?.({ reason, message: `ElevenLabs unavailable: ${reasonLabel(reason)}. Windows fallback is speaking.`, voice: localName });
+    if (await speakLocalVoice(clean, localName, merged.speed)) {
       done();
-      return;
+      return { ok: true, provider: "windows", reason };
     }
-    if (res.reason === "quota") {
-      fallback = { reason: "quota", message: "ElevenLabs credits are used up. Victor used an offline Windows voice." };
-    } else if (res.reason === "no-key") {
-      fallback = { reason: "no-key", message: "No ElevenLabs key is set. Victor used an offline Windows voice." };
-    } else if (res.reason === "auth") {
-      fallback = { reason: "auth", message: "The ElevenLabs key was refused. Victor used an offline Windows voice." };
-    } else if (res.reason && res.reason !== "empty") {
-      fallback = { reason: res.reason, message: `ElevenLabs: ${res.error || "voice failed"}. Victor used an offline Windows voice.` };
-    }
-  } catch {
-    fallback = { reason: "network", message: "ElevenLabs did not answer. Victor used an offline Windows voice." };
-  }
-
-  // 3. Offline Windows voice that matches the selected voice.
-  // Tell the user why before the audio starts.
-  const localName = localVoiceFor(wanted);
-  if (fallback) opts.onFallback?.({ ...fallback, voice: localName });
-  if (await speakLocalVoice(clean, localName, opts.speed)) {
+    await speakWithWindows(clean, merged.speed);
     done();
-    return;
+    return { ok: true, provider: "windows-browser", reason };
   }
 
-  // 4. Last resort: the browser speech voice (Zira or David).
-  if (!fallback) opts.onFallback?.({ reason: "fallback", voice: "Windows" });
-  await speakWithWindows(clean, opts.speed);
-  done();
+  // No fallback: show one clear sticky error and stay silent.
+  setTtsStatus({
+    provider: "silent",
+    connected: false,
+    reason,
+    message,
+    voiceId: wanted,
+    fallbackEnabled: false,
+  });
+  emitVoiceNotice({ id: ELEVEN_NOTICE_ID, text: message, tone: "error", sticky: true });
+  orbSignal.amplitude = 0;
+  if (orbSignal.state === "speaking") orbSignal.state = "idle";
+  setTtsStatus({ speaking: false });
+  return { ok: false, provider: "silent", reason, error: message };
 }
+
+/* ————— Conversation ownership (one active controller) ————— */
+
+let conversationOwner = "";
+
+export function claimVoiceConversation(owner: string) {
+  conversationOwner = owner;
+}
+
+export function releaseVoiceConversation(owner: string) {
+  if (conversationOwner === owner) conversationOwner = "";
+}
+
+export function voiceConversationOwner(): string {
+  return conversationOwner;
+}
+
+/* ————— Browser speech recognition (keyboard-free fallback) ————— */
 
 type RecognitionHandlers = {
   onFinal: (text: string, confidence?: number) => void;
@@ -290,7 +803,6 @@ export function startListening(handlers: RecognitionHandlers, lang = "en-US") {
         if (text) {
           finalText = `${finalText} ${text}`.trim();
           const score = Number(result[0].confidence);
-          // Chrome sends 0 for some results; keep the old trust level then.
           if (Number.isFinite(score) && score > 0) lastConfidence = Math.min(lastConfidence, score);
         }
       } else {
@@ -341,12 +853,8 @@ export function listeningNow() {
   return !!recognition;
 }
 
-/* ————— Local microphone dictation (no cloud service, no credits) ————— */
+/* ————— Local microphone dictation (shared clip, no cloud service) ————— */
 
-/**
- * Microphone state machine. "ready" only means the text is in the input box.
- * Nothing is sent to Victor from here. The user presses Send or Enter.
- */
 export type DictationState = "idle" | "recording" | "processing" | "ready" | "error";
 
 export interface DictationHandlers {
@@ -356,17 +864,36 @@ export interface DictationHandlers {
   onState?: (state: DictationState, detail?: string) => void;
 }
 
+export interface VoiceInputConfig {
+  deviceId?: string;
+  noiseSuppression?: boolean;
+  verifySpeaker?: boolean;
+  speakerSensitivity?: number;
+}
+
+let voiceInputConfig: VoiceInputConfig = {
+  noiseSuppression: true,
+  verifySpeaker: true,
+  speakerSensitivity: 0.5,
+};
+
+/** Saved preferences set this once. Every microphone button uses it. */
+export function setVoiceInputConfig(patch: VoiceInputConfig): void {
+  voiceInputConfig = { ...voiceInputConfig, ...patch };
+}
+
+export function voiceInputConfigNow(): VoiceInputConfig {
+  return voiceInputConfig;
+}
+
 interface Capture {
   id: number;
-  stream: MediaStream;
-  ctx: AudioContext;
-  source: MediaStreamAudioSourceNode;
-  proc: ScriptProcessorNode;
-  sink: GainNode;
+  lease: MicLease;
+  unsubscribe?: () => void;
+  vad: ReturnType<typeof createAdaptiveVad>;
   chunks: Float32Array[];
-  sampleRate: number;
   total: number;
-  speechAt: number;
+  voiceMs: number;
   lastVoiceAt: number;
   startedAt: number;
   handlers: DictationHandlers;
@@ -379,13 +906,16 @@ interface TranscribeJob {
   sampleRate: number;
   language: string;
   handlers: DictationHandlers;
+  denoise: boolean;
+  verifySpeaker: boolean;
+  speakerSensitivity: number;
 }
 
 const TARGET_RATE = 16000;
-const SPEECH_RMS = 0.022; // about -33 dB: quiet speech is still caught
-const SILENCE_MS = 1200; // a pause this long ends the sentence
-const MIN_VOICE_MS = 180; // shorter sounds are clicks, not speech
-const NO_SPEECH_MS = 15000; // stop waiting when nobody speaks
+/** A pause this long ends one sentence; long enough to keep the final word. */
+const SILENCE_MS = 1100;
+const MIN_VOICE_MS = 150; // shorter sounds are not a sentence
+const NO_SPEECH_MS = 10000; // stop waiting when nobody speaks
 const MAX_MS = 60000; // hard limit for one recording
 
 let capture: Capture | null = null;
@@ -417,39 +947,6 @@ export async function speechStatus(): Promise<{ ok: boolean; error?: string; eng
   }
 }
 
-function micErrorMessage(err: unknown): string {
-  const name = err instanceof Error ? err.name : "";
-  if (name === "NotAllowedError" || name === "SecurityError") {
-    return "Microphone permission was refused. Allow the microphone in Windows, then try again.";
-  }
-  if (name === "NotFoundError") return "No microphone was found. Plug one in, then try again.";
-  if (name === "NotReadableError" || name === "AbortError") return "The microphone is busy or was disconnected.";
-  return err instanceof Error && err.message ? err.message : "The microphone did not start.";
-}
-
-function resample16k(chunks: Float32Array[], total: number, srcRate: number): Float32Array {
-  const flat = new Float32Array(total);
-  let at = 0;
-  for (const c of chunks) {
-    const take = Math.min(c.length, total - at);
-    if (take <= 0) break;
-    flat.set(c.subarray(0, take), at);
-    at += take;
-  }
-  if (Math.abs(srcRate - TARGET_RATE) < 1) return flat;
-  const outLen = Math.max(1, Math.floor((total * TARGET_RATE) / srcRate));
-  const out = new Float32Array(outLen);
-  const ratio = srcRate / TARGET_RATE;
-  for (let i = 0; i < outLen; i++) {
-    const pos = i * ratio;
-    const i0 = Math.floor(pos);
-    const i1 = Math.min(total - 1, i0 + 1);
-    const frac = pos - i0;
-    out[i] = flat[i0] * (1 - frac) + flat[i1] * frac;
-  }
-  return out;
-}
-
 function encodePcm16(samples: Float32Array): string {
   const buf = new ArrayBuffer(samples.length * 2);
   const view = new DataView(buf);
@@ -458,26 +955,6 @@ function encodePcm16(samples: Float32Array): string {
     view.setInt16(i * 2, Math.round(v * 32767), true);
   }
   return toBase64(new Uint8Array(buf));
-}
-
-function releaseCapture(cap: Capture) {
-  try {
-    cap.proc.onaudioprocess = null;
-    cap.source.disconnect();
-    cap.proc.disconnect();
-    cap.sink.disconnect();
-  } catch {
-    /* already gone */
-  }
-  cap.stream.getTracks().forEach((t) => t.stop());
-  try {
-    void cap.ctx.close().catch(() => undefined);
-  } catch {
-    /* already closed */
-  }
-  cap.chunks = [];
-  orbSignal.amplitude = 0;
-  if (orbSignal.state === "listening") orbSignal.state = "idle";
 }
 
 function clearLastJob() {
@@ -497,20 +974,41 @@ async function runTranscription(job: TranscribeJob) {
       mime: "pcm16",
       sampleRate: job.sampleRate,
       language: job.language,
+      denoise: job.denoise,
+      verifySpeaker: job.verifySpeaker,
+      speakerSensitivity: job.speakerSensitivity,
     });
-    // A cancelled or replaced session must not write stale text.
     if (token !== jobSeq) return;
     const text = String(res.text || "").replace(/\s+/g, " ").trim();
+    const speaker = res.speaker;
+    recordSpeakerCheck(speaker);
+    if (res.ok && speaker && speaker.enrolled && speaker.decision !== "match" && speaker.decision !== "skipped") {
+      orbSignal.state = "idle";
+      handlers.onState?.("error", "speaker");
+      if (speaker.decision === "none") {
+        handlers.onError?.(
+          "That voice did not match your saved voice profile. I did not use that speech. Say it again yourself, or turn off voice focus in Voice Center.",
+        );
+      } else {
+        handlers.onError?.(speaker.message || "I am not sure that is your voice. Please say it again, closer to the microphone.");
+      }
+      return;
+    }
     if (res.ok && text) {
       orbSignal.state = "idle";
       handlers.onState?.("ready");
+      recordTranscript(text);
       handlers.onFinal(text);
       return;
     }
     if (res.ok && !text) {
       orbSignal.state = "idle";
       handlers.onState?.("error", "empty");
-      handlers.onError?.("I did not hear anything. Try again or type your message.");
+      handlers.onError?.(
+        res.reason === "no-speech"
+          ? "I did not hear real speech in that recording. Try again, closer to the microphone."
+          : "I did not hear anything. Try again or type your message.",
+      );
       return;
     }
     orbSignal.state = "idle";
@@ -528,29 +1026,53 @@ function finishCapture(cap: Capture, mode: "stop" | "auto" | "empty" | "cancel")
   if (cap.stopping) return;
   cap.stopping = true;
   if (capture && capture.id === cap.id) capture = null;
-  // Keep the audio before the device cleanup, then release the microphone.
   const chunks = cap.chunks;
   const total = cap.total;
-  const sampleRate = cap.sampleRate;
   const { handlers } = cap;
-  const voiceMs = cap.speechAt ? cap.lastVoiceAt - cap.speechAt : 0;
-  releaseCapture(cap);
+  try {
+    cap.unsubscribe?.();
+  } catch {
+    /* ignore */
+  }
+  try {
+    cap.lease.release();
+  } catch {
+    /* already released */
+  }
+  orbSignal.amplitude = 0;
+  if (orbSignal.state === "listening") orbSignal.state = "idle";
   if (mode === "cancel") {
     chunks.length = 0;
     handlers.onState?.("idle");
     return;
   }
-  if (mode === "empty" || voiceMs < MIN_VOICE_MS || total < 1600) {
+  if (mode === "empty" || cap.voiceMs < MIN_VOICE_MS || total < 1600) {
     chunks.length = 0;
     handlers.onState?.("error", "empty");
     handlers.onError?.("I did not hear anything. Try again or type your message.");
     return;
   }
-  const samples = resample16k(chunks, total, sampleRate);
+  const samples = new Float32Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    const take = Math.min(c.length, total - at);
+    if (take <= 0) break;
+    samples.set(c.subarray(0, take), at);
+    at += take;
+  }
   chunks.length = 0;
   const audio = encodePcm16(samples);
+  const cfg = voiceInputConfig;
   clearLastJob();
-  lastJob = { audio, sampleRate: TARGET_RATE, language: cap.language, handlers };
+  lastJob = {
+    audio,
+    sampleRate: TARGET_RATE,
+    language: cap.language,
+    handlers,
+    denoise: cfg.noiseSuppression !== false,
+    verifySpeaker: cfg.verifySpeaker !== false,
+    speakerSensitivity: cfg.speakerSensitivity ?? 0.5,
+  };
   lastJobTimer = window.setTimeout(clearLastJob, 120000);
   void runTranscription(lastJob);
 }
@@ -562,13 +1084,13 @@ function cancelCapture() {
 }
 
 /**
- * Record one spoken sentence on this PC, stop on a pause or on Stop, and
- * return the text through onFinal. It never calls the chat or an agent.
+ * Record one spoken sentence from the shared microphone stream, stop on a
+ * pause or on Stop, and return the text through onFinal. It never calls the
+ * chat or an agent.
  */
 export async function startDictation(handlers: DictationHandlers, language = "eng"): Promise<boolean> {
   stopListening();
   stopSpeaking();
-  // Only one recording at a time. A second press never stacks sessions.
   if (capture) cancelCapture();
   clearLastJob();
   const seq = ++startSeq;
@@ -591,88 +1113,70 @@ export async function startDictation(handlers: DictationHandlers, language = "en
     handlers.onError?.(status.error || "Local speech recognition is not ready.");
     return false;
   }
-  let stream: MediaStream;
+  let lease: MicLease;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-    });
+    lease = await acquireMic(
+      (frame) => {
+        const cap = capture;
+        if (!cap || cap.stopping) return;
+        const metrics = cap.vad.analyze(frame.samples, frame.sampleRate);
+        cap.chunks.push(frame.samples);
+        cap.total += frame.samples.length;
+        handlers.onLevel?.(frame.rms);
+        orbSignal.amplitude = Math.min(0.85, frame.rms * 4.5);
+        const now = performance.now();
+        if (metrics.speechNow) {
+          cap.voiceMs += metrics.frameMs;
+          cap.lastVoiceAt = now;
+        }
+        const elapsed = now - cap.startedAt;
+        if (cap.voiceMs >= MIN_VOICE_MS && cap.lastVoiceAt && now - cap.lastVoiceAt > SILENCE_MS) {
+          finishCapture(cap, "auto");
+        } else if (!cap.voiceMs && elapsed > NO_SPEECH_MS) {
+          finishCapture(cap, "empty");
+        } else if (elapsed > MAX_MS) {
+          finishCapture(cap, "auto");
+        }
+      },
+      { frameMs: 40 },
+    );
   } catch (err) {
+    if (seq !== startSeq) return false;
     handlers.onState?.("error");
     handlers.onError?.(micErrorMessage(err));
     return false;
   }
+  // The user may have cancelled while the microphone was opening.
   if (seq !== startSeq) {
-    stream.getTracks().forEach((t) => t.stop());
+    lease.release();
     return false;
   }
-  // The user may have cancelled while the permission prompt was open.
-  try {
-    const ctx = new AudioContext();
-    if (ctx.state === "suspended") await ctx.resume();
-    const source = ctx.createMediaStreamSource(stream);
-    const proc = ctx.createScriptProcessor(4096, 1, 1);
-    const sink = ctx.createGain();
-    sink.gain.value = 0; // keeps the graph running without playing the mic back
-    source.connect(proc);
-    proc.connect(sink);
-    sink.connect(ctx.destination);
-    const cap: Capture = {
-      id: ++captureId,
-      stream,
-      ctx,
-      source,
-      proc,
-      sink,
-      chunks: [],
-      sampleRate: ctx.sampleRate,
-      total: 0,
-      speechAt: 0,
-      lastVoiceAt: 0,
-      startedAt: performance.now(),
-      handlers,
-      language,
-      stopping: false,
-    };
-    capture = cap;
-    orbSignal.state = "listening";
-    handlers.onState?.("recording");
-
-    proc.onaudioprocess = (event) => {
-      if (cap.stopping) return;
-      const input = event.inputBuffer.getChannelData(0);
-      const copy = new Float32Array(input.length);
-      copy.set(input);
-      cap.chunks.push(copy);
-      cap.total += copy.length;
-      let sum = 0;
-      for (let i = 0; i < copy.length; i++) sum += copy[i] * copy[i];
-      const rms = Math.sqrt(sum / copy.length);
-      handlers.onLevel?.(rms);
-      orbSignal.amplitude = Math.min(0.85, rms * 4.5);
-      const now = performance.now();
-      if (rms > SPEECH_RMS) {
-        if (!cap.speechAt) cap.speechAt = now;
-        cap.lastVoiceAt = now;
-      }
-      const elapsed = now - cap.startedAt;
-      const voiceMs = cap.speechAt ? cap.lastVoiceAt - cap.speechAt : 0;
-      if (cap.speechAt && voiceMs >= MIN_VOICE_MS && now - cap.lastVoiceAt > SILENCE_MS) {
-        finishCapture(cap, "auto");
-      } else if (!cap.speechAt && elapsed > NO_SPEECH_MS) {
-        finishCapture(cap, "empty");
-      } else if (elapsed > MAX_MS) {
-        finishCapture(cap, "auto");
-      }
-    };
-    return true;
-  } catch (err) {
-    stream.getTracks().forEach((t) => t.stop());
-    if (capture) cancelCapture();
-    orbSignal.state = "idle";
-    handlers.onState?.("error");
-    handlers.onError?.(micErrorMessage(err));
-    return false;
-  }
+  const cap: Capture = {
+    id: ++captureId,
+    lease,
+    vad: createAdaptiveVad(),
+    chunks: [],
+    total: 0,
+    voiceMs: 0,
+    lastVoiceAt: 0,
+    startedAt: performance.now(),
+    handlers,
+    language,
+    stopping: false,
+  };
+  capture = cap;
+  // A device loss stops the recording once; the manager shows one notice.
+  cap.unsubscribe = subscribeMicStatus((snap) => {
+    if (!capture || capture.id !== cap.id || cap.stopping) return;
+    if (["disconnected", "unavailable", "denied", "busy", "unsupported"].includes(snap.status)) {
+      finishCapture(cap, "cancel");
+      handlers.onState?.("error");
+      handlers.onError?.(snap.error || "The microphone stopped.");
+    }
+  });
+  orbSignal.state = "listening";
+  handlers.onState?.("recording");
+  return true;
 }
 
 /** Stop recording and transcribe what was captured. */
@@ -720,6 +1224,24 @@ export function dictationStateNow(): DictationState {
 }
 
 export function languageCode(language?: string) {
-  const map: Record<string, string> = { english: "eng", hindi: "hin", telugu: "tel", spanish: "spa" };
-  return map[(language || "english").toLowerCase()] || "eng";
+  const map: Record<string, string> = {
+    english: "eng",
+    hindi: "hin",
+    telugu: "tel",
+    tamil: "tam",
+    marathi: "mar",
+    bengali: "ben",
+    gujarati: "guj",
+    kannada: "kan",
+    malayalam: "mal",
+    punjabi: "pan",
+    urdu: "urd",
+    spanish: "spa",
+    french: "fra",
+    german: "deu",
+  };
+  const key = (language || "english").trim().toLowerCase();
+  if (map[key]) return map[key];
+  if (/^[a-z]{2,3}$/.test(key)) return key;
+  return "eng";
 }

@@ -17,11 +17,14 @@ import { Intelligence } from "./pages/Intelligence";
 import { Reliability } from "./pages/Reliability";
 import { Automation } from "./pages/Automation";
 import { Commands } from "./pages/Commands";
+import { Voice } from "./pages/Voice";
 import { Analysis } from "./pages/Analysis";
 import { VaultPage } from "./pages/VaultPage";
 import { Agents } from "./pages/Agents";
 import { Files } from "./pages/Files";
 import { History } from "./pages/History";
+import { Memory } from "./pages/Memory";
+import { Devices } from "./pages/Devices";
 import { Settings } from "./pages/Settings";
 import type { Page } from "./lib/types";
 
@@ -32,12 +35,15 @@ const TITLES: Record<Page, { title: string; sub: string }> = {
   intelligence: { title: "Victor Intelligence Core", sub: "Understanding, checks and corrections" },
   reliability: { title: "Reliability", sub: "Measured task and gesture numbers" },
   automation: { title: "System Control", sub: "Voice controlled actions on this PC" },
-  commands: { title: "Victor Voice Center", sub: "One engine for voice and typed commands" },
+  commands: { title: "Commands", sub: "One engine for voice and typed commands" },
+  voice: { title: "Victor Voice Center", sub: "Voice focus, noise suppression and speech quality" },
   analysis: { title: "Analysis", sub: "Your track record in numbers" },
   vault: { title: "The VAULT", sub: "All agents, one living space" },
   agents: { title: "Agent Lounge", sub: "How the team talks and learns" },
   files: { title: "Files", sub: "Everything Victor made for you" },
   history: { title: "History", sub: "Every action, written down" },
+  memory: { title: "My Memory", sub: "Approved facts, writing style and sources" },
+  devices: { title: "Devices", sub: "Paired Android companion and remote tasks" },
   settings: { title: "Settings", sub: "Voice, theme, safety and data" },
 };
 
@@ -123,11 +129,14 @@ const PAGE_MAP: Record<Page, () => ReactElement | null> = {
   reliability: Reliability,
   automation: Automation,
   commands: Commands,
+  voice: Voice,
   analysis: Analysis,
   vault: VaultPage,
   agents: Agents,
   files: Files,
   history: History,
+  memory: Memory,
+  devices: Devices,
   settings: Settings,
 };
 

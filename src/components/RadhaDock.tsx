@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Mic, MicOff, Radio, Send, Sparkles, Square, Volume2, X } from "lucide-react";
+import { Mic, MicOff, MousePointer2, Radio, Send, Sparkles, Square, Volume2, X } from "lucide-react";
 import { useApp } from "../state/AppContext";
 import {
   cancelDictation,
@@ -11,41 +11,103 @@ import {
   startDictation,
   stopDictation,
   stopSpeaking,
+  claimVoiceConversation,
+  releaseVoiceConversation,
+  subscribeTts,
+  ttsStatusNow,
   type DictationState,
+  type TtsStatus,
+  type VoiceState,
 } from "../lib/voice";
-import { createWakeWordService } from "../lib/wakeWord";
-import type { WakeState } from "../lib/wakeWordCore.mjs";
+import { micNoticeForMessage } from "../lib/audio/micCore.mjs";
+import {
+  disableVoicePointer,
+  handleVoicePointerUtterance,
+  snapshot as pointerSnapshot,
+  subscribeVoicePointer,
+  toggleVoicePointer,
+  type VoicePointerSnapshot,
+} from "../lib/voicePointer";
+import { createVoiceLoop, type VictorVoiceLoop } from "../lib/voiceLoop";
+import type { LoopState } from "../lib/voiceLoopCore.mjs";
 import { ASSISTANT_NAME, WAKE_WORD } from "../lib/branding";
+import { bridge } from "../lib/bridge";
 import { Button } from "./UI";
 
-const WAKE_TEXT: Record<WakeState, string> = {
+const LOOP_TEXT: Record<LoopState, string> = {
+  off: `${WAKE_WORD} offline`,
   standby: `${WAKE_WORD} standby`,
   activated: `${WAKE_WORD} activated`,
   listening: `${WAKE_WORD} listening`,
-  processing: `${WAKE_WORD} processing`,
-  offline: `${WAKE_WORD} offline`,
+  thinking: `${WAKE_WORD} processing`,
+  speaking: `${WAKE_WORD} responding`,
 };
 
+/** Maps the loop state to the orb's visible voice states. */
+function orbVoiceState(state: LoopState): VoiceState {
+  if (state === "off") return "offline";
+  if (state === "standby") return "idle";
+  return state;
+}
+
 export function RadhaDock({ open, setOpen }: { open: boolean; setOpen: (v: boolean) => void }) {
-  const { chat, sendToRadha, thinking, data, addChat, toast } = useApp();
+  const { chat, sendToRadha, thinking, streamText, data, addChat, toast, notify, savePrefs, navigate } = useApp();
   const [text, setText] = useState("");
   const [micState, setMicState] = useState<DictationState>("idle");
   const [conversation, setConversation] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [localReady, setLocalReady] = useState(false);
-  const [wakeOn, setWakeOn] = useState(false);
-  const [wakeState, setWakeState] = useState<WakeState>("offline");
+  const [loopOn, setLoopOn] = useState(false);
+  const [loopState, setLoopState] = useState<LoopState>("off");
+  const [muted, setMuted] = useState(false);
+  const [modelState, setModelState] = useState<{ ok: boolean; state: string; provider: string; model: string } | null>(null);
+  const [tts, setTts] = useState<TtsStatus>(ttsStatusNow());
+  const [pointer, setPointer] = useState<VoicePointerSnapshot>(pointerSnapshot());
   const bodyRef = useRef<HTMLDivElement>(null);
   const busyRef = useRef(false);
+  const loopRef = useRef<VictorVoiceLoop | null>(null);
+  const autoStarted = useRef(false);
 
   const prefs = data?.profile?.prefs;
   const voiceId = prefs?.voiceId;
   const speed = prefs?.voiceSpeed || 1;
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
+  const sendRef = useRef(sendToRadha);
+  sendRef.current = sendToRadha;
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+  const notifyRef = useRef(notify);
+  notifyRef.current = notify;
   const listening = micState === "recording" || micState === "processing";
+  const wakeLive = loopOn && loopState !== "off" && !muted;
 
   useEffect(() => {
     bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight, behavior: "smooth" });
-  }, [chat, thinking]);
+  }, [chat, thinking, streamText]);
+
+  useEffect(() => subscribeTts(setTts), []);
+  useEffect(() => subscribeVoicePointer(setPointer), []);
+
+  // Model health: shown in the dock so the real state is clear.
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    const load = () => {
+      void bridge()
+        .llmHealth?.()
+        .then((health) => {
+          if (alive && health) setModelState({ ok: !!health.ok, state: health.state || (health.ok ? "ready" : "offline"), provider: health.provider || "", model: health.model || "" });
+        })
+        .catch(() => undefined);
+    };
+    load();
+    const timer = window.setInterval(load, 25000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [open, thinking]);
 
   useEffect(() => {
     let alive = true;
@@ -63,6 +125,115 @@ export function RadhaDock({ open, setOpen }: { open: boolean; setOpen: (v: boole
     };
   }, []);
 
+  // The sidebar "Victor Conversation" button opens this dock.
+  useEffect(() => {
+    const onOpenDock = () => setOpen(true);
+    window.addEventListener("victor:open-dock", onOpenDock);
+    return () => window.removeEventListener("victor:open-dock", onOpenDock);
+  }, [setOpen]);
+
+  // Always-listening mode can start with the app when the user enabled it.
+  useEffect(() => {
+    if (autoStarted.current) return;
+    if (data?.user && prefs?.alwaysListening) {
+      autoStarted.current = true;
+      setLoopOn(true);
+    }
+  }, [data?.user, prefs?.alwaysListening]);
+
+  // Continuous voice loop: wake word -> answer -> listen again, without a button.
+  useEffect(() => {
+    if (!loopOn) {
+      setLoopState("off");
+      setMuted(false);
+      if (orbSignal.state === "activated") orbSignal.state = "idle";
+      return;
+    }
+    const loop = createVoiceLoop({
+      onState: (state) => {
+        setLoopState(state);
+        setSpeaking(state === "speaking");
+        orbSignal.state = orbVoiceState(state);
+      },
+      onWake: () => {
+        orbSignal.state = "activated";
+      },
+      onAsk: async (value) => {
+        // Voice pointer commands run first, through their own controller.
+        const pointerRes = await handleVoicePointerUtterance(value);
+        if (pointerRes.handled) {
+          return {
+            reply: pointerRes.reply || "",
+            silent: pointerRes.silent !== undefined ? !!pointerRes.silent : !pointerRes.reply,
+          };
+        }
+        const reply = await sendRef.current(value);
+        const end = /^(?:stop|stop now|halt|cancel|stop everything|goodbye|bye|good night|that's all|shut up)\b/i.test(value.trim());
+        return { reply: reply || "I heard you, but I got no answer. Check the Victor window for the reason, then ask again.", end };
+      },
+      onError: (message) => {
+        const clean = String(message || "").trim();
+        if (!clean) return;
+        const mic = micNoticeForMessage(clean);
+        if (mic) notifyRef.current(mic.id, mic.text, "error", { sticky: true });
+        else if (/^Microphone:/i.test(clean)) notifyRef.current("microphone-general", clean, "error", { sticky: true });
+        else notifyRef.current(`voice-error:${clean.slice(0, 80)}`, clean, "error");
+      },
+      onRejected: (message) => toastRef.current(message, "warn"),
+      getVoice: () => ({
+        voiceId: prefsRef.current?.voiceId,
+        speed: prefsRef.current?.voiceSpeed,
+        model: prefsRef.current?.ttsModel,
+        stability: prefsRef.current?.voiceStability,
+        similarity: prefsRef.current?.voiceSimilarity,
+        style: prefsRef.current?.voiceStyle,
+        fallbackEnabled: prefsRef.current?.voiceFallbackEnabled === true,
+      }),
+    }, {
+      language: prefsRef.current?.language || "english",
+      deviceId: prefsRef.current?.audioInputId || undefined,
+      noiseSuppression: prefsRef.current?.noiseSuppression !== false,
+      verifySpeaker: prefsRef.current?.speakerRecognition !== false,
+      speakerSensitivity: prefsRef.current?.speakerSensitivity ?? 0.5,
+      wakeSensitivity: prefsRef.current?.wakeSensitivity ?? 0.6,
+    });
+    loopRef.current = loop;
+    // One conversation controller: hands-free voice commands yield to Victor.
+    claimVoiceConversation("voice-loop");
+    void loop.start();
+    return () => {
+      loopRef.current = null;
+      releaseVoiceConversation("voice-loop");
+      loop.stop();
+    };
+  }, [loopOn]);
+
+  // Global mute shortcut (Ctrl+Alt+M) and the tray menu send this event.
+  useEffect(() => {
+    const off = bridge().onEvent((event) => {
+      if (event.type === "voice:open-center") {
+        setOpen(false);
+        navigate("voice");
+      }
+      if (event.type === "voice:mute-toggle") {
+        const loop = loopRef.current;
+        if (loopOn && loop) {
+          const res = loop.toggleMute();
+          setMuted(res.muted);
+          if (res.muted) {
+            setLoopState("off");
+            toastRef.current("Microphone muted. Press Ctrl+Alt+M again to resume.", "warn");
+          } else {
+            toastRef.current("Microphone listening again.", "ok");
+          }
+        } else {
+          toastRef.current("Turn on Victor listening first, then use Ctrl+Alt+M.", "info");
+        }
+      }
+    });
+    return off;
+  }, [loopOn, navigate, setOpen]);
+
   const say = useCallback(
     async (reply: string) => {
       if (!reply) return;
@@ -70,7 +241,6 @@ export function RadhaDock({ open, setOpen }: { open: boolean; setOpen: (v: boole
       await speak(reply, {
         voiceId,
         speed,
-        onFallback: (info) => toast(info?.message || "Using an offline Windows voice.", "warn"),
       });
       setSpeaking(false);
     },
@@ -91,41 +261,19 @@ export function RadhaDock({ open, setOpen }: { open: boolean; setOpen: (v: boole
     [say, sendToRadha],
   );
 
-  // Wake word monitoring. Local audio and local speech-to-text only.
-  useEffect(() => {
-    if (!wakeOn) {
-      setWakeState("offline");
-      if (orbSignal.state === "activated") orbSignal.state = "idle";
-      return;
-    }
-    const service = createWakeWordService(
-      {
-        onState: (state) => setWakeState(state),
-        onWake: () => {
-          // A short activation pulse, then Victor answers.
-          orbSignal.state = "activated";
-          window.setTimeout(() => {
-            void say("Yes, I'm listening.");
-          }, 380);
-        },
-        onInstruction: (value) => {
-          setOpen(true);
-          void handleUserText(value);
-        },
-        onError: (message) => toast(`Microphone: ${message}`, "error"),
-      },
-      { language: languageCode(prefs?.language) },
-    );
-    service.start();
-    return () => {
-      service.stop();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wakeOn]);
-
   // The microphone only fills the text box. It never sends the message and
   // never starts an AI reply. The user presses Send or Enter.
   const beginListening = useCallback(async () => {
+    if (loopOn) {
+      setLoopOn(false);
+      void savePrefs({ alwaysListening: false });
+      // Wait for the main wake worker to release the microphone first.
+      try {
+        await bridge().wakeServiceStop?.();
+      } catch {
+        /* the main wake service may not be present */
+      }
+    }
     stopSpeaking();
     setSpeaking(false);
     const started = await startDictation(
@@ -143,13 +291,17 @@ export function RadhaDock({ open, setOpen }: { open: boolean; setOpen: (v: boole
           });
         },
         onError: (msg) => {
-          toast(`Microphone: ${msg}`, "error");
+          const clean = String(msg || "").trim();
+          if (!clean) return;
+          const mic = micNoticeForMessage(clean);
+          if (mic) notify(mic.id, mic.text, "error", { sticky: true });
+          else toast(clean, "error");
         },
       },
       languageCode(prefs?.language),
     );
     if (!started) setMicState("idle");
-  }, [prefs?.language, toast]);
+  }, [loopOn, notify, prefs?.language, savePrefs, toast]);
 
   const toggleMic = useCallback(() => {
     if (micState === "recording") {
@@ -165,15 +317,43 @@ export function RadhaDock({ open, setOpen }: { open: boolean; setOpen: (v: boole
     void beginListening();
   }, [beginListening, micState]);
 
+  const toggleWake = useCallback(() => {
+    const next = !loopOn;
+    setOpen(true);
+    setLoopOn(next);
+    setMuted(false);
+    void savePrefs({ alwaysListening: next });
+  }, [loopOn, savePrefs, setOpen]);
+
   const stopAll = useCallback(() => {
     cancelDictation();
     stopSpeaking();
+    void disableVoicePointer(false);
+    void bridge().llmCancel?.();
     orbSignal.state = "paused";
     setMicState("idle");
     setSpeaking(false);
     setConversation(false);
-    setWakeOn(false);
-  }, []);
+    setLoopOn(false);
+    setMuted(false);
+    void savePrefs({ alwaysListening: false });
+  }, [savePrefs]);
+
+  // Voice Center can turn always-listening on or off from another page.
+  useEffect(() => {
+    const onStart = () => {
+      setOpen(true);
+      setLoopOn(true);
+      setMuted(false);
+    };
+    const onStop = () => stopAll();
+    window.addEventListener("victor:start-listening", onStart);
+    window.addEventListener("victor:stop-listening", onStop);
+    return () => {
+      window.removeEventListener("victor:start-listening", onStart);
+      window.removeEventListener("victor:stop-listening", onStop);
+    };
+  }, [setOpen, stopAll]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -183,17 +363,24 @@ export function RadhaDock({ open, setOpen }: { open: boolean; setOpen: (v: boole
     return () => window.removeEventListener("keydown", onKey);
   }, [stopAll]);
 
+  // One short hello, one time only. It never comes back after a restart, a
+  // new chat or an ordinary order, and it never repeats the persona text.
   useEffect(() => {
-    if (!open) return;
-    if (!chat.length) {
-      const name = prefs?.callMe || data?.user?.name || "there";
-      addChat({
-        role: "radha",
-        text: `Hi ${name}. I am ${ASSISTANT_NAME}, the AI assistant inside Dr Doom. Press the microphone and talk to me, or type below. I can read files, search the web, run tasks and open any screen.`,
-      });
+    if (!open || !data?.user) return;
+    const key = "victor:onboarded";
+    try {
+      if (window.localStorage.getItem(key)) return;
+      window.localStorage.setItem(key, "1");
+    } catch {
+      return;
     }
+    const name = prefs?.callMe || data?.user?.name || "boss";
+    addChat({
+      role: "radha",
+      text: `Hi ${name}. Say “${WAKE_WORD}” or type below.`,
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, data?.user]);
 
   const submit = async () => {
     const value = text.trim();
@@ -215,11 +402,19 @@ export function RadhaDock({ open, setOpen }: { open: boolean; setOpen: (v: boole
   };
 
   const statusLine = () => {
-    if (wakeOn && wakeState !== "offline") {
+    if (muted) {
+      return (
+        <>
+          <MicOff size={12} />
+          Microphone muted — press Ctrl+Alt+M to listen again
+        </>
+      );
+    }
+    if (loopOn && loopState !== "off") {
       return (
         <>
           <Radio size={12} />
-          {WAKE_TEXT[wakeState]} — say “{WAKE_WORD}” (local, no credits)
+          {LOOP_TEXT[loopState]} — local, no credits
         </>
       );
     }
@@ -239,15 +434,33 @@ export function RadhaDock({ open, setOpen }: { open: boolean; setOpen: (v: boole
         </>
       );
     }
+    const modelLine = !modelState
+      ? ""
+      : modelState.ok
+        ? `· model ready (${modelState.provider}${modelState.model ? `: ${modelState.model}` : ""})`
+        : modelState.state === "model-missing"
+          ? `· model “${modelState.model}” not installed — commands, files and web still work`
+          : modelState.state === "no-models"
+            ? "· Ollama has no models installed — commands, files and web still work"
+            : "· Ollama offline — commands, files, Notepad and web still work";
     return (
       <>
         <Sparkles size={12} />
         {localReady
-          ? `${ASSISTANT_NAME} ready — local speech recognition, no AI credits used`
-          : "Local speech recognition is not ready. Type below."}
+          ? `${ASSISTANT_NAME} ready — local speech${modelLine}`
+          : `Local speech recognition is not ready${modelLine}. Type below.`}
       </>
     );
   };
+
+  const ttsLabel = (() => {
+    if (tts.speaking) return tts.provider === "elevenlabs" ? "ElevenLabs speaking" : tts.provider === "windows" ? "Windows fallback speaking" : tts.provider === "windows-selected" ? "Windows voice speaking" : "";
+    if (tts.provider === "elevenlabs" && tts.connected) return "ElevenLabs connected";
+    if (tts.provider === "windows") return "Windows fallback active";
+    if (tts.provider === "windows-selected") return "Windows offline voice";
+    if (tts.provider === "silent" && tts.reason) return "Voice silent (no fallback)";
+    return "";
+  })();
 
   return (
     <>
@@ -269,29 +482,38 @@ export function RadhaDock({ open, setOpen }: { open: boolean; setOpen: (v: boole
                     ? "responding"
                     : thinking
                       ? "processing"
-                      : wakeOn && wakeState !== "offline"
-                        ? WAKE_TEXT[wakeState]
-                        : micState === "recording"
-                          ? "listening"
-                          : micState === "processing"
-                            ? "processing"
-                            : "online"}
+                      : muted
+                        ? "muted"
+                        : wakeLive
+                          ? LOOP_TEXT[loopState]
+                          : micState === "recording"
+                            ? "listening"
+                            : micState === "processing"
+                              ? "processing"
+                              : "online"}
                 </div>
               </div>
               <div className="spacer" />
               <button
                 className="win-btn"
-                style={{ color: wakeOn ? "#fff" : "rgba(255,255,255,0.82)" }}
-                onClick={() => {
-                  setWakeOn((v) => !v);
-                  setOpen(true);
-                }}
-                title={wakeOn ? `Turn off ${WAKE_WORD} wake word` : `Turn on ${WAKE_WORD} wake word`}
-                aria-pressed={wakeOn}
+                style={{ color: pointer.enabled ? "#fff" : "rgba(255,255,255,0.82)", background: pointer.enabled ? "rgba(255,255,255,0.22)" : undefined }}
+                onClick={() => void toggleVoicePointer(true)}
+                title={pointer.enabled ? "Disable voice pointer" : "Activate voice pointer"}
+                aria-pressed={pointer.enabled}
+                aria-label={pointer.enabled ? "Disable voice pointer" : "Activate voice pointer"}
+              >
+                <MousePointer2 size={15} />
+              </button>
+              <button
+                className="win-btn"
+                style={{ color: wakeLive ? "#fff" : "rgba(255,255,255,0.82)" }}
+                onClick={toggleWake}
+                title={loopOn ? `Turn off ${WAKE_WORD} listening` : `Turn on ${WAKE_WORD} hands-free listening`}
+                aria-pressed={loopOn}
               >
                 <Radio size={15} />
               </button>
-              <button className="win-btn" style={{ color: "#fff" }} onClick={toggleConversation} title="Voice input">
+              <button className="win-btn" style={{ color: "#fff" }} onClick={toggleConversation} title="Type with the microphone">
                 {listening ? <Square size={15} /> : <Volume2 size={16} />}
               </button>
               <button className="win-btn" style={{ color: "#fff" }} onClick={() => setOpen(false)} title="Close">
@@ -322,7 +544,7 @@ export function RadhaDock({ open, setOpen }: { open: boolean; setOpen: (v: boole
                   )}
                 </div>
               ))}
-              {thinking && (
+              {thinking && !streamText && (
                 <div className="bubble radha" style={{ width: 90 }}>
                   <span className="typing-dots">
                     <span />
@@ -331,9 +553,29 @@ export function RadhaDock({ open, setOpen }: { open: boolean; setOpen: (v: boole
                   </span>
                 </div>
               )}
+              {thinking && streamText && (
+                <div className="bubble radha">
+                  {streamText}
+                  <span className="typing-dots" style={{ marginLeft: 6, display: "inline-flex" }}>
+                    <span />
+                  </span>
+                </div>
+              )}
             </div>
 
-            <div className="chat-status">{statusLine()}</div>
+            <div className="chat-status">
+              {statusLine()}
+              {ttsLabel && (
+                <span className="tts-chip" title={tts.message || ttsLabel}>
+                  {" "}· {ttsLabel}
+                </span>
+              )}
+              {(pointer.enabled || pointer.activeController !== "none") && (
+                <span className={`pointer-chip ${pointer.enabled ? "on" : ""}`} title={pointer.error || (pointer.enabled ? "Voice pointer is on. Say move pointer up, click, scroll down, or disable voice pointer." : "Hand gesture pointer is active.")}>
+                  {" "}· <MousePointer2 size={11} /> {pointer.enabled ? (pointer.moving ? "Voice pointer moving" : "Voice pointer on") : "Gesture pointer active"}
+                </span>
+              )}
+            </div>
 
             <div className="chat-compose">
               <button
@@ -375,7 +617,7 @@ export function RadhaDock({ open, setOpen }: { open: boolean; setOpen: (v: boole
         aria-label={`Open ${ASSISTANT_NAME} assistant`}
       >
         <Sparkles size={24} />
-        {(listening || (wakeOn && wakeState !== "standby" && wakeState !== "offline")) && (
+        {(listening || wakeLive) && (
           <span
             style={{
               position: "absolute",

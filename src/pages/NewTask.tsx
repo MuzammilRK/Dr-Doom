@@ -3,7 +3,7 @@ import { motion } from "framer-motion";
 import { FilePlus2, FolderOpen, Mic, Play, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
 import { useApp } from "../state/AppContext";
 import { Button, Card, Chip } from "../components/UI";
-import { startListening, stopListening, recognitionAvailable } from "../lib/voice";
+import { languageCode, startDictation, stopDictation } from "../lib/voice";
 import type { TaskFile } from "../lib/types";
 
 const TEMPLATES = [
@@ -27,29 +27,33 @@ export function NewTask() {
     setFiles([...files, ...res.files.filter((f) => !seen.has(f.path))]);
   };
 
+  // Uses the same shared microphone manager and local speech engine as the dock.
   const dictate = () => {
-    if (!recognitionAvailable()) {
-      toast("Speech input is not available. Type the task instead.", "warn");
-      return;
-    }
     if (listening) {
-      stopListening();
+      stopDictation();
       setListening(false);
       return;
     }
-    const started = startListening({
-      onFinal: (text) => {
-        setDraftInstruction((draftInstruction ? draftInstruction + " " : "") + text);
-        setListening(false);
-        stopListening();
-      },
-      onError: () => {
-        setListening(false);
-        toast("Microphone error. Type the task instead.", "error");
-      },
-      onEnd: () => setListening(false),
-    });
-    setListening(started);
+    void (async () => {
+      const started = await startDictation(
+        {
+          onState: (state) => {
+            if (state === "recording") setListening(true);
+            if (state === "error" || state === "idle") setListening(false);
+          },
+          onFinal: (text) => {
+            setDraftInstruction((draftInstruction ? draftInstruction + " " : "") + text);
+            setListening(false);
+          },
+          onError: (msg) => {
+            setListening(false);
+            toast(msg.replace(/^Microphone:\s*/i, ""), "error");
+          },
+        },
+        languageCode(data?.profile?.prefs?.language),
+      );
+      if (started) setListening(true);
+    })();
   };
 
   const start = async () => {

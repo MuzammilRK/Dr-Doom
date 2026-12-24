@@ -2,15 +2,18 @@ import { motion } from "framer-motion";
 import {
   Archive,
   BarChart3,
+  BookOpen,
   Boxes,
   BrainCircuit,
   Gauge,
   FileStack,
   Home,
   MessageSquareText,
+  Mic,
   Music4,
   PlusCircle,
   Settings,
+  Smartphone,
   Sparkles,
   TerminalSquare,
   Timer,
@@ -26,11 +29,14 @@ const MAIN: { page: Page; label: string; icon: typeof Home }[] = [
   { page: "intelligence", label: "Victor Intelligence Core", icon: BrainCircuit },
   { page: "reliability", label: "Reliability", icon: Gauge },
   { page: "automation", label: "System Control", icon: TerminalSquare },
-  { page: "commands", label: "Victor Voice Center", icon: Sparkles },
+  { page: "commands", label: "Commands", icon: Sparkles },
+  { page: "voice", label: "Victor Voice Center", icon: Mic },
   { page: "analysis", label: "Analysis", icon: BarChart3 },
 ];
 
 const WORKSPACE: { page: Page; label: string; icon: typeof Home }[] = [
+  { page: "devices", label: "Devices", icon: Smartphone },
+  { page: "memory", label: "My Memory", icon: BookOpen },
   { page: "vault", label: "VAULT", icon: Boxes },
   { page: "agents", label: "Dr Doom Agent Center", icon: MessageSquareText },
   { page: "files", label: "Files", icon: FileStack },
@@ -87,6 +93,16 @@ export function Sidebar() {
       </div>
 
       <div className="nav-group-label">Command</div>
+      <button
+        className="nav-item"
+        onClick={() => window.dispatchEvent(new CustomEvent("victor:open-dock"))}
+        title="Victor Conversation"
+      >
+        <span className="nav-ico">
+          <MessageSquareText size={16} strokeWidth={2.2} />
+        </span>
+        <span className="label">Victor Conversation</span>
+      </button>
       {MAIN.map(item)}
       <div className="nav-group-label">Workspace</div>
       {WORKSPACE.map(item)}

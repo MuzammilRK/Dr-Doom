@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://drdoom.local/schemas/v2/approval.schema.json",
+  "title": "Victor device approval",
+  "version": 2,
+  "type": "object",
+  "required": ["approvalId", "taskId", "deviceId", "capability", "parametersHash", "expiresAt", "status"],
+  "properties": {
+    "approvalId": { "type": "string", "minLength": 1 },
+    "taskId": { "type": "string", "minLength": 1 },
+    "deviceId": { "type": "string", "minLength": 1 },
+    "capability": { "type": "string", "minLength": 1 },
+    "parametersHash": { "type": "string", "description": "SHA-256 of the exact task parameters. Any change needs a new approval." },
+    "expiresAt": { "type": "string", "format": "date-time" },
+    "status": { "enum": ["pending", "approved", "denied", "expired", "used"] }
+  }
+}

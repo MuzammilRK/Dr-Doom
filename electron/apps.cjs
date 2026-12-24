@@ -11,10 +11,10 @@ const { ps, q } = require("./sys.cjs");
 const KNOWN = [
   { key: "chrome", title: "Google Chrome", aliases: ["chrome", "google chrome", "browser"], kind: "browser" },
   { key: "edge", title: "Microsoft Edge", aliases: ["edge", "microsoft edge"], kind: "browser" },
-  { key: "whatsapp", title: "WhatsApp", aliases: ["whatsapp", "what's app"], kind: "messaging" },
+  { key: "whatsapp", title: "WhatsApp", aliases: ["whatsapp", "what's app", "whats app", "whatsapp app", "whatsapp desktop", "wa"], kind: "messaging" },
   { key: "vscode", title: "Visual Studio Code", aliases: ["vs code", "visual studio code", "code"], kind: "developer" },
   { key: "pycharm", title: "PyCharm", aliases: ["pycharm"], kind: "developer" },
-  { key: "spotify", title: "Spotify", aliases: ["spotify"], kind: "media" },
+  { key: "spotify", title: "Spotify", aliases: ["spotify", "spotify app"], kind: "media" },
   { key: "notepad", title: "Notepad", aliases: ["notepad"], kind: "text" },
   { key: "calculator", title: "Calculator", aliases: ["calculator", "calc"], kind: "tool" },
   { key: "explorer", title: "File Explorer", aliases: ["file explorer", "explorer", "files"], kind: "files" },
@@ -23,7 +23,11 @@ const KNOWN = [
   { key: "word", title: "Microsoft Word", aliases: ["word", "microsoft word"], kind: "document" },
   { key: "excel", title: "Microsoft Excel", aliases: ["excel", "microsoft excel"], kind: "document" },
   { key: "notion", title: "Notion", aliases: ["notion"], kind: "notes" },
-  { key: "telegram", title: "Telegram", aliases: ["telegram"], kind: "messaging" },
+  { key: "telegram", title: "Telegram", aliases: ["telegram", "telegram app", "telegram desktop"], kind: "messaging" },
+  { key: "discord", title: "Discord", aliases: ["discord"], kind: "messaging" },
+  { key: "zoom", title: "Zoom", aliases: ["zoom"], kind: "meeting" },
+  { key: "vlc", title: "VLC media player", aliases: ["vlc"], kind: "media" },
+  { key: "steam", title: "Steam", aliases: ["steam"], kind: "games" },
 ];
 
 /** Outside services. Only a real, authorised connection should say "connected". */

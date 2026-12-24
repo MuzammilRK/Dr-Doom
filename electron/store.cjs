@@ -9,6 +9,23 @@ const DEFAULT_PREFS = {
   language: "English",
   voiceId: ELEVENLABS_VOICE_ID,
   voiceSpeed: 1,
+  // Central TTS settings. Windows fallback is off until the user turns it on.
+  ttsModel: "eleven_multilingual_v2",
+  voiceStability: 0.42,
+  voiceSimilarity: 0.78,
+  voiceStyle: 0.35,
+  voiceFallbackEnabled: false,
+  // Wake-word sensitivity: 0.2 strict … 0.95 loose.
+  wakeSensitivity: 0.6,
+  // Voice pointer settings and the priority when both pointers exist.
+  voicePointerFeedback: true,
+  voicePointer: {
+    speed: 1,
+    stepPx: 160,
+    smoothMs: 240,
+    scrollStep: 120,
+    priority: "voice",
+  },
   permissionLevel: "ask",
   memory: true,
   reduceMotion: false,
@@ -19,8 +36,26 @@ const DEFAULT_PREFS = {
   llmKey: "",
   llmBaseUrl: "https://api.openai.com/v1",
   llmModel: "gpt-4o-mini",
+  llmProvider: "auto",
+  alwaysListening: false,
+  audioInputId: "",
+  noiseSuppression: true,
+  speakerRecognition: true,
+  speakerSensitivity: 0.5,
   freefallProvider: "",
   simulateRecovery: true,
+  // Web research and model manager.
+  webSearxngUrl: "",
+  llmKeepAlive: "5m",
+  llmFallbackModel: "",
+  llmTimeoutMs: 240000,
+  llmLoadTimeoutMs: 120000,
+  llmFirstTokenTimeoutMs: 60000,
+  llmIdleTimeoutMs: 30000,
+  // Folders and drives the user approved for file access.
+  approvedFolders: [],
+  // Apps that Victor may type into after verifying the window in front.
+  textAllowedApps: ["notepad", "wordpad", "winword", "excel", "powerpnt", "chrome", "msedge", "firefox", "code", "notepad++"],
 };
 
 class Store {
@@ -55,6 +90,16 @@ class Store {
       automation: [],
       reminders: [],
       feedback: [],
+      memory: {},
+      conversations: {},
+      contacts: {},
+      pendingAutomation: [],
+      docSessions: {},
+      // Paired Android devices and the shared cross-device task history.
+      devices: [],
+      deviceTasks: [],
+      deviceApprovals: [],
+      settings: { startWithWindows: false, closeToTray: true },
     };
   }
 
@@ -89,14 +134,15 @@ class Store {
       const maleWin = ["win:Microsoft David", "win:Microsoft Mark", "win:Microsoft Ravi", "win:Microsoft George"];
       if (!maleWin.includes(p.prefs.voiceId)) p.prefs.voiceId = "win:Microsoft David";
     }
-    // Old build keys were saved into prefs. Swap them for the current build key.
+    // Remove any old built-in voice key that was saved by an earlier build.
     // A key typed by the user is kept.
     const oldBuildKeys = [
+      "sk_81d0b85b10c45339dd75cc3e5be94c50b49f19497add4390",
       "sk_f4f21d057f1a4eddb9ad603415a8c35193ddcc9699f93bd5",
       "sk_51b6321ca1ecf5dc02ea828aa7ea4a46b2cdcdc548a2521e",
     ];
     if (oldBuildKeys.includes(p.prefs.elevenLabsKey)) {
-      p.prefs.elevenLabsKey = ELEVENLABS_API_KEY;
+      p.prefs.elevenLabsKey = "";
     }
     p.survey = p.survey || {};
     return p;

@@ -18,7 +18,25 @@
   border-right: 1px solid var(--line);
   background: color-mix(in srgb, var(--card) 72%, transparent);
   backdrop-filter: blur(18px);
-  overflow: hidden;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.sidebar::-webkit-scrollbar {
+  width: 8px;
+}
+.sidebar::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--line-strong);
+}
+.sidebar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.sidebar > * {
+  flex: none;
 }
 
 .brand {

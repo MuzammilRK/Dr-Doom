@@ -1,12 +1,12 @@
 /**
- * Keys that ship with the app build.
+ * Build configuration.
  *
- * The ElevenLabs key ships with this build. It is used for Victor's voice.
- * Set ELEVENLABS_API_KEY in the environment to override it. No model key
- * ships with the app: add one in Settings to let Victor explain a camera picture.
+ * No API key ships with the app. Add an ElevenLabs key in Settings or set
+ * ELEVENLABS_API_KEY in the environment for the cloud voice. Without a key,
+ * Victor uses a local Windows voice. The earlier embedded key was removed
+ * from the source and must be revoked by its owner.
  */
-const ELEVENLABS_API_KEY =
-  process.env.ELEVENLABS_API_KEY || "sk_81d0b85b10c45339dd75cc3e5be94c50b49f19497add4390";
+const ELEVENLABS_API_KEY = process.env.ELEVENLABS_API_KEY || "";
 
 // Daniel: clear male voice. The free ElevenLabs tier cannot use the shared
 // library voices, so the default must be a premade voice from the key's own

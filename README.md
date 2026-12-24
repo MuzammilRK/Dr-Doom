@@ -8,7 +8,10 @@ Dr Doom is the product. Victor is the assistant: the voice, the chat identity an
 
 - Plans tasks, runs seven agents, checks the result against your files and asks before risky actions.
 - Speaks with a male voice (ElevenLabs when a key works, a male Windows voice otherwise).
-- Listens locally: speech-to-text and the "Victor" wake word run on this PC with no AI credits.
+- Listens locally: speech-to-text and the "Victor" / "Hey Victor" wake word run on this PC with no AI credits.
+- Holds a continuous voice conversation: wake word, short reply, listen again, and barge-in when you interrupt.
+- Talks through a real model: local Ollama or llama.cpp, or any OpenAI-compatible API, with conversation history and follow-up context.
+- Remembers only what you approve, and learns your writing style from samples you add (My Memory page).
 - Sees your hand gestures through the PC camera for hands-free pointer control.
 - Controls apps, sites, files, media and reminders through one command engine for voice and text.
 - Ships with the Freefall desktop agent for screen-based tasks (dry-run plan, or live with approval).
@@ -16,7 +19,9 @@ Dr Doom is the product. Victor is the assistant: the voice, the chat identity an
 ## Wake word
 
 Say **"Victor"** to activate the assistant. Say **"Victor, open Chrome"** to wake and ask in one sentence.
-The wake check is local. A wake word only opens a listening session. It never approves a payment, message or system change.
+The wake check is local keyword spotting (sherpa-onnx) on streamed audio. A wake word only opens a listening session. It never approves a payment, message or system change.
+
+Keep Dr Doom in the tray so the wake word stays ready. `Ctrl+Alt+M` mutes or unmutes the microphone. `Ctrl+Alt+X` stops gestures and the mouse.
 
 ## Run
 
@@ -56,16 +61,7 @@ The data file `radha-data.json`, IPC channel names and `window.radha` stay the s
 - [docs/INTELLIGENCE.md](docs/INTELLIGENCE.md) — task understanding, checks and corrections
 - [docs/VISION.md](docs/VISION.md) — camera, gestures and voice
 - [docs/INTEGRATIONS.md](docs/INTEGRATIONS.md) — sources and services
-
-## Architecture
-
-Victor runs every request through one flow: read the memory and the conversation, check the available capabilities,
-ask for a missing detail, build a plan, check permissions, pause for approval when it is needed, select the specialist
-agents, run the task steps, verify the result, repair it when it is wrong, report completion and stay in the conversation.
-
-The same flow is in the Agent Vault under **System Architecture**, where each box links to the agent that runs it.
-
-![Victor workflow](docs/architecture/victor-workflow.webp)
+- [docs/VICTOR3.md](docs/VICTOR3.md) — Victor 3.0 audit, phases, new repositories and limits
 
 ## Brand note
 

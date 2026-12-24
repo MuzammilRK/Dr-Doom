@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "name": "drdoom-victor-device-permissions",
+  "approvals": {
+    "routine": { "needsApproval": false, "note": "Pre-approved actions on the local device." },
+    "sensitive": { "needsApproval": true, "note": "Needs user confirmation bound to this task." },
+    "high": { "needsApproval": true, "strong": true, "note": "Needs strong confirmation bound to this task." },
+    "blocked": { "needsApproval": true, "blocked": true, "note": "Not supported." }
+  },
+  "android": [
+    { "id": "RECORD_AUDIO", "title": "Microphone", "why": "Voice assistant and wake word." },
+    { "id": "READ_CONTACTS", "title": "Contacts", "why": "Contact lookup for calls and messages." },
+    { "id": "CALL_PHONE", "title": "Phone calls", "why": "Place a call the user approved." },
+    { "id": "READ_PHONE_STATE", "title": "Phone state", "why": "Read the SIM list and the default calling account." },
+    { "id": "CAMERA", "title": "Camera", "why": "Camera and gesture control." },
+    { "id": "POST_NOTIFICATIONS", "title": "Notifications", "why": "Show task results and service status." }
+  ],
+  "windows": []
+}

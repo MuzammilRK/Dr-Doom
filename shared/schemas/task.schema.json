@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://drdoom.local/schemas/v1/task.schema.json",
+  "title": "Victor device task",
+  "version": 1,
+  "type": "object",
+  "required": [
+    "taskId",
+    "sourceDeviceId",
+    "targetDeviceId",
+    "capability",
+    "parameters",
+    "riskLevel",
+    "expiresAt",
+    "idempotencyKey",
+    "correlationId"
+  ],
+  "properties": {
+    "taskId": { "type": "string", "minLength": 1 },
+    "sourceDeviceId": { "type": "string", "minLength": 1 },
+    "targetDeviceId": { "type": "string", "minLength": 1 },
+    "capability": { "type": "string", "minLength": 1 },
+    "parameters": { "type": "object" },
+    "riskLevel": { "enum": ["routine", "sensitive", "high", "blocked"] },
+    "requiredPermissions": { "type": "array", "items": { "type": "string" } },
+    "approvalId": { "type": ["string", "null"] },
+    "expiresAt": { "type": "string", "format": "date-time" },
+    "idempotencyKey": { "type": "string", "minLength": 1 },
+    "correlationId": { "type": "string", "minLength": 1 }
+  }
+}

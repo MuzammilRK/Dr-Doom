@@ -1,7 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { bridge } from "../lib/bridge";
-import { speak } from "../lib/voice";
+import { setSpeakDefaults, setTtsConnection, setVoiceInputConfig, speak, subscribeVoiceNotices } from "../lib/voice";
+import { createNotificationManager } from "../lib/notifications.mjs";
+import { micNoticeForMessage } from "../lib/audio/micCore.mjs";
+import { configure as configureMic, initMicManager, subscribeMicNotices } from "../lib/audio/micManager";
+import { disableVoicePointer, initVoicePointer, loadVoicePointerSettings } from "../lib/voicePointer";
+import { DEFAULT_POINTER_SETTINGS } from "../lib/voicePointerCore.mjs";
 import { cameraOn, captureFrame, setArmed, startCamera, stopCamera, toggleArmed } from "../lib/vision";
 import { stopHandsFree } from "../lib/handsfree";
 import type {
@@ -30,6 +35,7 @@ interface Toast {
   id: string;
   text: string;
   tone?: "ok" | "warn" | "error" | "info";
+  sticky?: boolean;
 }
 
 interface AppContextValue {
@@ -49,10 +55,18 @@ interface AppContextValue {
   setDraftInstruction: (text: string) => void;
   toasts: Toast[];
   toast: (text: string, tone?: Toast["tone"]) => void;
+  /** Raise one notification by id. The same id updates or stays as one row. */
+  notify: (id: string, text: string, tone?: Toast["tone"], options?: { sticky?: boolean }) => void;
+  /** Remove one notification after the problem is solved. */
+  resolveNotice: (id: string) => void;
+  /** The user closed the notification. */
+  dismissToast: (id: string) => void;
   chat: ChatMessage[];
   addChat: (msg: Omit<ChatMessage, "id" | "ts">) => void;
   thinking: boolean;
   setThinking: (v: boolean) => void;
+  /** Words that arrived while the model is still writing. */
+  streamText: string;
   sendToRadha: (text: string) => Promise<string>;
   agentState: Record<string, string>;
   setAgentState: (agentId: string, state: string) => void;
@@ -83,19 +97,75 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [chat, setChat] = useState<ChatMessage[]>([]);
   const [thinking, setThinking] = useState(false);
+  const [streamText, setStreamText] = useState("");
   const [agentState, setAgentStateMap] = useState<Record<string, string>>({});
   const [approval, setApproval] = useState<{ action: DesktopAction; label: string } | null>(null);
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [systemCheck, setSystemCheck] = useState<SystemCheck | null>(null);
   const [autoRequests, setAutoRequests] = useState<ApprovalRequest[]>([]);
 
-  const toast = useCallback((text: string, tone: Toast["tone"] = "info") => {
-    const id = `${Date.now()}-${Math.random()}`;
-    setToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
-    // Warnings and errors stay longer so the user can read them.
-    const life = tone === "error" || tone === "warn" ? 8000 : 4200;
-    window.setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), life);
+  const notificationsRef = useRef(createNotificationManager());
+  const syncToasts = useCallback(() => {
+    setToasts(
+      notificationsRef.current.list().map((n) => ({
+        id: n.id,
+        text: n.text,
+        tone: n.tone as Toast["tone"],
+        sticky: n.sticky,
+      })),
+    );
   }, []);
+
+  /** Central notification manager: one row per id, updated in place. */
+  const notify = useCallback(
+    (id: string, text: string, tone: Toast["tone"] = "info", options: { sticky?: boolean } = {}) => {
+      const clean = String(text || "")
+        .replace(/^Microphone:\s*Microphone:\s*/i, "Microphone: ")
+        .trim();
+      if (!clean) return;
+      const key = id || `toast:${clean.slice(0, 100)}`;
+      const res = notificationsRef.current.raise({ id: key, text: clean, tone, sticky: !!options.sticky });
+      syncToasts();
+      const row = res.notification;
+      // Warnings and errors stay longer. Sticky rows wait for the user or recovery.
+      if (row && !row.sticky) {
+        const stamp = row.updatedAt;
+        const life = tone === "error" || tone === "warn" ? 8000 : 4200;
+        window.setTimeout(() => {
+          const cur = notificationsRef.current.get(key);
+          if (!cur || cur.sticky || cur.updatedAt !== stamp) return;
+          if (notificationsRef.current.dismiss(key)) syncToasts();
+        }, life);
+      }
+    },
+    [syncToasts],
+  );
+
+  const resolveNotice = useCallback(
+    (id: string) => {
+      if (notificationsRef.current.resolve(id)) syncToasts();
+    },
+    [syncToasts],
+  );
+
+  const dismissToast = useCallback(
+    (id: string) => {
+      notificationsRef.current.dismiss(id);
+      syncToasts();
+    },
+    [syncToasts],
+  );
+
+  const toast = useCallback(
+    (text: string, tone: Toast["tone"] = "info") => {
+      const clean = String(text || "").trim();
+      if (!clean) return;
+      const mic = micNoticeForMessage(clean);
+      const key = mic ? mic.id : `toast:${clean.slice(0, 120)}`;
+      notify(key, clean, tone);
+    },
+    [notify],
+  );
 
   const applyData = useCallback((next: AppData) => {
     setData(next);
@@ -175,9 +245,125 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (event.type === "reminder:due") {
         toast(`Reminder: ${event.reminder.text}`, "warn");
       }
+      if (event.type === "chat:delta" && event.delta) {
+        setStreamText((prev) => `${prev}${event.delta}`);
+      }
+      if (event.type === "chat:reset") {
+        setStreamText("");
+      }
     });
     return off;
   }, [toast]);
+
+  // One microphone manager and one voice pointer controller for the whole app.
+  useEffect(() => {
+    void initMicManager();
+    initVoicePointer();
+  }, []);
+
+  // All voice and microphone errors use the central notification manager.
+  useEffect(() => {
+    const offMic = subscribeMicNotices((notice) => {
+      if (notice.resolve) resolveNotice(notice.id);
+      else notify(notice.id, notice.text, notice.tone, { sticky: notice.sticky !== false });
+    });
+    const offVoice = subscribeVoiceNotices((notice) => {
+      if (notice.resolve) resolveNotice(notice.id);
+      else notify(notice.id, notice.text, notice.tone, { sticky: !!notice.sticky });
+    });
+    return () => {
+      offMic();
+      offVoice();
+    };
+  }, [notify, resolveNotice]);
+
+  // Voice capture settings come from saved preferences.
+  const voicePrefs = data?.profile?.prefs;
+  useEffect(() => {
+    setVoiceInputConfig({
+      deviceId: voicePrefs?.audioInputId || undefined,
+      noiseSuppression: voicePrefs?.noiseSuppression !== false,
+      verifySpeaker: voicePrefs?.speakerRecognition !== false,
+      speakerSensitivity: voicePrefs?.speakerSensitivity ?? 0.5,
+    });
+    configureMic({
+      deviceId: voicePrefs?.audioInputId || undefined,
+      noiseSuppression: voicePrefs?.noiseSuppression !== false,
+    });
+  }, [voicePrefs?.audioInputId, voicePrefs?.noiseSuppression, voicePrefs?.speakerRecognition, voicePrefs?.speakerSensitivity]);
+
+  // One central TTS configuration for every spoken reply.
+  useEffect(() => {
+    setSpeakDefaults({
+      voiceId: voicePrefs?.voiceId,
+      speed: voicePrefs?.voiceSpeed,
+      model: voicePrefs?.ttsModel,
+      stability: voicePrefs?.voiceStability,
+      similarity: voicePrefs?.voiceSimilarity,
+      style: voicePrefs?.voiceStyle,
+      fallbackEnabled: voicePrefs?.voiceFallbackEnabled === true,
+    });
+  }, [
+    voicePrefs?.voiceId,
+    voicePrefs?.voiceSpeed,
+    voicePrefs?.ttsModel,
+    voicePrefs?.voiceStability,
+    voicePrefs?.voiceSimilarity,
+    voicePrefs?.voiceStyle,
+    voicePrefs?.voiceFallbackEnabled,
+  ]);
+
+  // Voice pointer controls are independent from the hand-gesture pointer.
+  useEffect(() => {
+    const saved = (voicePrefs?.voicePointer || {}) as Record<string, unknown>;
+    loadVoicePointerSettings({
+      ...DEFAULT_POINTER_SETTINGS,
+      ...saved,
+      priority: saved.priority || voicePrefs?.pointerPriority || "voice",
+      feedback: voicePrefs?.voicePointerFeedback ?? saved.feedback ?? true,
+    });
+  }, [voicePrefs?.voicePointer, voicePrefs?.pointerPriority, voicePrefs?.voicePointerFeedback]);
+
+  // Real ElevenLabs connection state at startup (no test speech, no key read).
+  const ttsCheckKey = useRef("");
+  useEffect(() => {
+    const p = data?.profile?.prefs;
+    if (!p) return;
+    const key = `${data?.user?.id || "guest"}:${p.voiceId}:${p.hasElevenLabsKey ? "1" : "0"}:${p.ttsModel || ""}`;
+    if (ttsCheckKey.current === key) return;
+    ttsCheckKey.current = key;
+    if ((p.voiceId || "").startsWith("win:")) {
+      setTtsConnection({
+        connected: false,
+        provider: "windows-selected",
+        reason: "windows-selected",
+        message: "A Windows offline voice is selected.",
+        voiceId: p.voiceId,
+      });
+      return;
+    }
+    let alive = true;
+    void bridge()
+      .elevenStatus?.({ testSpeech: false, voiceId: p.voiceId, model: p.ttsModel })
+      .then((st) => {
+        if (!alive || !st) return;
+        if (st.ok) {
+          setTtsConnection({ connected: true, provider: "elevenlabs", message: st.message || "", voiceId: p.voiceId });
+        } else {
+          setTtsConnection({
+            connected: false,
+            provider: p.voiceFallbackEnabled ? "windows" : "silent",
+            reason: st.reason || st.state || "unavailable",
+            message: st.message || st.error || "ElevenLabs is not connected.",
+            voiceId: p.voiceId,
+          });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [data?.user?.id, data?.profile?.prefs]);
 
   // Theme
   const theme = data?.profile?.prefs?.theme || "light";
@@ -245,8 +431,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const stopEverything = useCallback(() => {
+    void disableVoicePointer(false);
     stopHandsFree();
     stopCamera();
+    void bridge().llmCancel?.();
     void bridge().autoStop();
     if (activeTaskId) void bridge().cancelTask(activeTaskId);
   }, [activeTaskId]);
@@ -335,22 +523,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!clean) return "";
       addChat({ role: "user", text: clean });
       setThinking(true);
+      setStreamText("");
       let answer = "";
+      let sources: { title: string; url: string }[] | undefined;
       try {
         const res = await bridge().reply(clean);
-        answer = res.reply;
-        addChat({ role: "radha", text: res.reply, sources: res.sources });
+        answer = String(res.reply || "").trim();
+        sources = res.sources;
         const action = res.action;
         if (action?.type === "navigate" && action.page) setPage(action.page as Page);
-        if (action?.type === "draft-task" && action.instruction) {
-          setDraftInstruction(action.instruction);
-          setPage("new-task");
+        if (res.auto?.request && res.auto.status === "needs-approval") {
+          const req = res.auto.request;
+          setAutoRequests((prev) => (prev.some((r) => r.id === req.id) ? prev : [...prev, req]));
         }
         if (action?.type === "theme" && action.theme) await savePrefs({ theme: action.theme });
         if (action?.type === "camera") {
           if (action.on) {
-            const res = await startCamera();
-            toast(res.ok ? "Camera on. Show your hand to move around." : res.error || "The camera did not start.", res.ok ? "ok" : "error");
+            const started = await startCamera();
+            toast(started.ok ? "Camera on. Show your hand to move around." : started.error || "The camera did not start.", started.ok ? "ok" : "error");
           } else {
             stopCamera();
             toast("Camera off. No frame is kept.", "warn");
@@ -376,15 +566,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
           stopEverything();
           toast("All agents and the camera stopped.", "warn");
         }
-      } catch {
-        answer = "I lost the connection to my engine. Please try again.";
-        addChat({ role: "radha", text: answer });
+        if (action?.type === "start-task") {
+          const draft = draftInstruction.trim();
+          if (!draft) {
+            answer = "There is no task draft to start yet. Tell me what to do first, or open New Task.";
+          } else {
+            const started = await bridge().startTask({ instruction: draft, files: [] });
+            if (started.ok) {
+              setPage("monitor");
+              setDraftInstruction("");
+              answer = "Task started. I am working on it now. Watch Monitor for progress.";
+            } else {
+              answer = started.error || "I could not start the task. Open New Task, add the files and start it there.";
+            }
+          }
+        }
+        if (!answer) {
+          answer = "My engine returned an empty answer. Tell me again, or check the Victor window for the reason.";
+        }
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        answer = `I lost the connection to my engine. Reason: ${reason || "unknown error"}. Please try again.`;
       } finally {
         setThinking(false);
+        setStreamText("");
       }
+      addChat({ role: "radha", text: answer, sources });
       return answer;
     },
-    [activeTaskId, addChat, lookAtThis, savePrefs, stopEverything, toast],
+    [addChat, draftInstruction, lookAtThis, savePrefs, setDraftInstruction, stopEverything, toast],
   );
 
   const activeTask = useMemo(
@@ -409,10 +619,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setDraftInstruction,
     toasts,
     toast,
+    notify,
+    resolveNotice,
+    dismissToast,
     chat,
     addChat,
     thinking,
     setThinking,
+    streamText,
     sendToRadha,
     agentState,
     setAgentState,

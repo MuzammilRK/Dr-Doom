@@ -12,6 +12,11 @@ const SITES = {
   email: "https://mail.google.com",
   mail: "https://mail.google.com",
   whatsapp: "https://web.whatsapp.com",
+  "whats app": "https://web.whatsapp.com",
+  "what's app": "https://web.whatsapp.com",
+  "whatsapp app": "https://web.whatsapp.com",
+  "whatsapp desktop": "https://web.whatsapp.com",
+  "whatsapp web": "https://web.whatsapp.com",
   instagram: "https://www.instagram.com",
   facebook: "https://www.facebook.com",
   linkedin: "https://www.linkedin.com",
@@ -39,6 +44,8 @@ const SITES = {
   "stack overflow": "https://stackoverflow.com",
   wikipedia: "https://www.wikipedia.org",
   telegram: "https://web.telegram.org",
+  "telegram app": "https://web.telegram.org",
+  "spotify app": "https://open.spotify.com",
 };
 
 function looksLikeUrl(value) {

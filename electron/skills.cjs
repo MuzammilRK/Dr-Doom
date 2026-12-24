@@ -7,6 +7,12 @@ const browser = require("./browser.cjs");
 const apps = require("./apps.cjs");
 const freefall = require("./freefall.cjs");
 const { SITES, siteFor, looksLikeUrl } = require("./sites.cjs");
+const math = require("./math.cjs");
+const web = require("./web.cjs");
+const files = require("./files.cjs");
+const textEngine = require("./textEngine.cjs");
+const comms = require("./comms.cjs");
+const state = require("./state.cjs");
 
 /**
  * Skill registry.
@@ -30,30 +36,27 @@ function cleanName(value) {
     .slice(0, 90);
 }
 
-async function findFiles(words, exts, limit = 12) {
+/** Find files in the standard and approved folders. No depth limit and no fixed folder list. */
+async function findFiles(ctx, words, exts, limit = 12) {
   const tokens = String(words || "")
     .toLowerCase()
-    .split(/\s+/)
-    .filter((t) => t.length > 1 && !["the", "my", "a", "an", "please", "file", "video", "song"].includes(t));
+    .split(/[^a-z0-9\u0900-\u097f]+/)
+    .filter((t) => t.length > 1 && !["the", "my", "a", "an", "please", "file", "video", "song", "documents", "folder"].includes(t));
   if (!tokens.length) return [];
-  const regex = tokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-  const extList = exts.map((e) => `'*${e}'`).join(",");
-  const dirs = knownFolders().map((d) => q(d)).join(",");
-  const script = [
-    "$dirs = @(" + dirs + ")",
-    "$exts = @(" + extList + ")",
-    "$hits = @()",
-    "foreach ($d in $dirs) {",
-    "  if (-not (Test-Path $d)) { continue }",
-    "  $hits += Get-ChildItem -Path $d -Recurse -Depth 3 -File -ErrorAction SilentlyContinue |",
-    "    Where-Object { $exts -contains $_.Extension.ToLower() -and $_.Name -match " + q(regex) + " } |",
-    "    Select-Object -First " + limit,
-    "}",
-    "$hits | Select-Object -First " + limit + " -ExpandProperty FullName",
-  ].join("\n");
-  const res = await ps(script);
-  if (!res.ok) return [];
-  return res.out.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && fs.existsSync(line));
+  const store = ctx?.store;
+  if (!store) return [];
+  const res = await files.search(store, ctx.userId, tokens.join(" "), { limit: Math.max(limit * 3, 12), content: false });
+  return res.files
+    .filter((f) => !exts || !exts.length || exts.includes(f.ext))
+    .slice(0, limit)
+    .map((f) => f.path)
+    .filter((p) => fs.existsSync(p));
+}
+
+async function firstMatch(ctx, query, exts, limit = 6) {
+  const res = await files.search(ctx.store, ctx.userId, query, { limit: Math.max(limit, 8), content: true });
+  const rows = res.files.filter((f) => !exts || !exts.length || exts.includes(f.ext));
+  return { res, rows };
 }
 
 const SKILLS = [
@@ -65,11 +68,29 @@ const SKILLS = [
     examples: ["Open YouTube", "Go to my Gmail"],
     async run(ctx, args) {
       const target = String(args.site || "").trim();
-      const known = siteFor(target);
-      const url = known || looksLikeUrl(target);
+      const bare = target.replace(/^(?:the|my)\s+/i, "").replace(/\s+(?:app|application)$/i, "").trim();
+      const known = siteFor(bare) || siteFor(target);
+      const url = known || looksLikeUrl(bare);
       if (!url) return { ok: false, error: `I do not know the site “${target}”. Say the full address.` };
+      // Messaging and music services often have a desktop app. Use it first.
+      const webOnly = /^(?:gmail|email|mail|youtube|youtube music|google|maps|google maps|drive|google drive|docs|google docs|calendar|amazon|flipkart|wikipedia|reddit|x|twitter|github|chatgpt|facebook|instagram|linkedin|netflix|prime|prime video|stackoverflow|stack overflow)$/i.test(bare);
+      if (!webOnly) {
+        try {
+          const found = await apps.resolve(bare);
+          if (found.ok) {
+            const launched = await apps.launch(found.app);
+            if (launched.ok) {
+              const msg = launched.detail || `Opened ${target}`;
+              return { ok: true, say: /[.!?]$/.test(msg) ? msg : `${msg}.`, detail: found.app.name };
+            }
+          }
+        } catch {
+          /* fall back to the browser */
+        }
+      }
       await shell.openExternal(url);
-      return { ok: true, say: `Opened ${target || url} in your browser.`, detail: url };
+      const appName = bare || url;
+      return { ok: true, say: `Opened ${appName} in your browser.`, detail: url };
     },
   },
   {
@@ -80,9 +101,24 @@ const SKILLS = [
     examples: ["Search the web for train timings"],
     async run(ctx, args) {
       const query = String(args.query || "").trim();
-      if (!query) return { ok: false, error: "What should I search for?" };
-      await shell.openExternal(`https://www.google.com/search?q=${encodeURIComponent(query)}`);
-      return { ok: true, say: `Searching for ${query}.`, detail: query };
+      if (!query) return { ok: false, error: "What should I research?" };
+      let prefs = {};
+      try {
+        prefs = ctx?.store ? ctx.store.profile(ctx.userId).prefs || {} : {};
+      } catch {
+        prefs = {};
+      }
+      const res = await web.research(query, { searxngUrl: prefs.webSearxUrl || process.env.DRDOOM_SEARXNG_URL || process.env.SEARXNG_URL || "", limit: 5, read: 2 });
+      if (!res.ok) return { ok: false, error: `I could not get web results for “${query}”. ${res.error || ""}`.trim() };
+      const lines = res.sources.slice(0, 3).map((s, i) => `${i + 1}. ${s.title}. ${s.snippet}`.slice(0, 280));
+      const summary = res.summary || lines.join(" ");
+      return {
+        ok: true,
+        say: `Here is what I found for ${query}. ${summary}`.slice(0, 1400),
+        detail: res.sources.map((s) => `${s.title} — ${s.url}`).join("\n"),
+        sources: res.sources,
+        results: res.results,
+      };
     },
   },
   {
@@ -99,7 +135,13 @@ const SKILLS = [
         if (found.reason === "ambiguous") {
           return { ok: false, error: `More than one app matches “${app}”: ${found.options.join(", ")}. Say the full name.` };
         }
-        return { ok: false, error: `I could not find an app called “${app}” in the Start menu.` };
+        // A known website can still open in the browser. Say why it changed.
+        const url = siteFor(app) || siteFor(app.toLowerCase().replace(/\s+(?:app|application)$/i, ""));
+        if (url) {
+          await shell.openExternal(url);
+          return { ok: true, say: `“${app}” is not installed, so I opened the web version in your browser.`, detail: url };
+        }
+        return { ok: false, error: `I could not find an app called “${app}” in the Start menu, and it has no known website.` };
       }
       const res = await apps.launch(found.app);
       if (!res.ok) return res;
@@ -141,8 +183,10 @@ const SKILLS = [
     examples: ["Open Downloads"],
     async run(ctx, args) {
       const name = String(args.name || "").trim();
-      const known = knownFolders().find((dir) => path.basename(dir).toLowerCase() === name.toLowerCase());
-      const target = known || knownFolders().find((dir) => path.basename(dir).toLowerCase().includes(name.toLowerCase()));
+      const roots = files.approvedRoots(ctx.store, ctx.userId).map((r) => r.path);
+      const all = [...new Set([...knownFolders(), ...roots])];
+      const known = all.find((dir) => path.basename(dir).toLowerCase() === name.toLowerCase());
+      const target = known || all.find((dir) => path.basename(dir).toLowerCase().includes(name.toLowerCase()));
       if (!target) return { ok: false, error: `I could not find a folder called “${name}”.` };
       const err = await shell.openPath(target);
       if (err) return { ok: false, error: err };
@@ -157,31 +201,14 @@ const SKILLS = [
     examples: ["Find my latest PDF"],
     async run(ctx, args) {
       const kind = String(args.kind || "file").toLowerCase();
-      const exts = /pdf/.test(kind)
-        ? [".pdf"]
-        : /doc/.test(kind)
-          ? [".docx", ".doc", ".txt", ".md"]
-          : /photo|picture|image|screenshot/.test(kind)
-            ? [".png", ".jpg", ".jpeg", ".webp"]
-            : /video/.test(kind)
-              ? VIDEO_EXTS
-              : MEDIA_EXTS;
-      const extList = exts.map((ext) => `'*${ext}'`).join(",");
-      const dirs = knownFolders().map((dir) => q(dir)).join(",");
-      const script = [
-        "$files = @()",
-        "foreach ($d in @(" + dirs + ")) {",
-        "  if (-not (Test-Path $d)) { continue }",
-        "  $files += Get-ChildItem -Path $d -Recurse -Depth 3 -File -Include " + extList + " -ErrorAction SilentlyContinue",
-        "}",
-        "$files | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName",
-      ].join("\n");
-      const res = await ps(script);
-      const file = (res.out.split(/\r?\n/).pop() || "").trim();
-      if (!file || !fs.existsSync(file)) return { ok: false, error: `I found no recent ${kind} in your folders.` };
-      const err = await shell.openPath(file);
+      const hit = await files.latest(ctx.store, ctx.userId, kind);
+      if (!hit) return { ok: false, error: `I found no recent ${kind} in your folders.` };
+      const checked = files.checkPath(ctx.store, ctx.userId, hit.path);
+      if (!checked.ok) return { ok: false, error: checked.error };
+      const err = await shell.openPath(hit.path);
       if (err) return { ok: false, error: err };
-      return { ok: true, say: `Opened the newest ${kind}: ${path.basename(file)}.`, detail: file };
+      state.setFiles(ctx.userId, [hit], kind);
+      return { ok: true, say: `Opened the newest ${kind}: ${path.basename(hit.path)}.`, detail: hit.path, files: [hit] };
     },
   },
   {
@@ -232,11 +259,11 @@ const SKILLS = [
     examples: ["Play my holiday video", "Play the safety training clip"],
     async run(ctx, args) {
       const name = String(args.name || "").trim();
-      const files = await findFiles(name, MEDIA_EXTS, 5);
-      if (!files.length) return { ok: false, error: `I found no video or song for “${name}” in your folders.` };
-      const err = await shell.openPath(files[0]);
+      const hits = await findFiles(ctx, name, MEDIA_EXTS, 5);
+      if (!hits.length) return { ok: false, error: `I found no video or song for “${name}” in your folders.` };
+      const err = await shell.openPath(hits[0]);
       if (err) return { ok: false, error: err };
-      return { ok: true, say: `Playing ${path.basename(files[0])}.`, detail: files[0] };
+      return { ok: true, say: `Playing ${path.basename(hits[0])}.`, detail: hits[0] };
     },
   },
   {
@@ -247,15 +274,31 @@ const SKILLS = [
     examples: ["Open my budget sheet"],
     async run(ctx, args) {
       const raw = String(args.path || args.name || "").trim();
-      if (raw && fs.existsSync(raw)) {
-        const err = await shell.openPath(raw);
-        return err ? { ok: false, error: err } : { ok: true, say: `Opened ${path.basename(raw)}.`, detail: raw };
+      if (!raw) return { ok: false, error: "Which file should I open?" };
+      if (args.path || fs.existsSync(raw)) {
+        const checked = files.checkPath(ctx.store, ctx.userId, raw);
+        if (!checked.ok) return { ok: false, error: checked.error };
+        const err = await shell.openPath(checked.path);
+        if (err) return { ok: false, error: err };
+        return { ok: true, say: `Opened ${path.basename(checked.path)}.`, detail: checked.path };
       }
-      const files = await findFiles(raw, [".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".txt", ".csv", ...MEDIA_EXTS], 5);
-      if (!files.length) return { ok: false, error: `I found no file for “${raw}”.` };
-      const err = await shell.openPath(files[0]);
+      const { rows } = await firstMatch(ctx, raw, args.ext ? [`.${String(args.ext).replace(/^\./, "")}`] : null, 8);
+      state.setFiles(ctx.userId, rows, raw);
+      if (!rows.length) return { ok: false, error: `I found no file for “${raw}” in your approved folders.` };
+      const index = Math.max(0, Number(args.index) || 0);
+      if (rows.length > 1 && !args.pick) {
+        return {
+          ok: false,
+          error: `I found ${rows.length} files that match: ${rows.slice(0, 5).map((f, i) => `${i + 1}. ${f.name}`).join("; ")}. Which one? Say “open the first file” or give more words.`,
+          files: rows,
+        };
+      }
+      const chosen = rows[Math.min(Math.max(0, index), rows.length - 1)];
+      const checked = files.checkPath(ctx.store, ctx.userId, chosen.path);
+      if (!checked.ok) return { ok: false, error: checked.error };
+      const err = await shell.openPath(checked.path);
       if (err) return { ok: false, error: err };
-      return { ok: true, say: `Opened ${path.basename(files[0])}.`, detail: files[0] };
+      return { ok: true, say: `Opened ${chosen.name}.`, detail: chosen.path, files: rows };
     },
   },
   {
@@ -265,14 +308,18 @@ const SKILLS = [
     args: ["name"],
     examples: ["Find the audit report"],
     async run(ctx, args) {
-      const name = String(args.name || "").trim();
-      const files = await findFiles(name, [".pdf", ".docx", ".xlsx", ".pptx", ".txt", ".csv", ...MEDIA_EXTS, ".png", ".jpg"], 8);
-      if (!files.length) return { ok: false, error: `No file matched “${name}”.` };
+      const name = String(args.name || args.query || "").trim();
+      if (!name) return { ok: false, error: "What file should I find?" };
+      const res = await files.search(ctx.store, ctx.userId, name, { limit: 10, content: true });
+      const rows = res.files;
+      state.setFiles(ctx.userId, rows, name);
+      if (!rows.length) return { ok: false, error: `No file matched “${name}”. I searched: ${files.approvedRoots(ctx.store, ctx.userId).map((r) => r.name).join(", ")}. Add a folder in Settings if the file is elsewhere.` };
+      const lines = rows.slice(0, 6).map((f, i) => `${i + 1}. ${f.name}${f.snippet ? ` — ${f.snippet.slice(0, 90)}` : ""}`);
       return {
         ok: true,
-        say: `I found ${files.length} file${files.length > 1 ? "s" : ""}. The first one is ${path.basename(files[0])}.`,
-        detail: files.join("\n"),
-        files,
+        say: `I found ${res.total || rows.length} file${(res.total || rows.length) > 1 ? "s" : ""}. The first one is ${rows[0].name}. Say “open the second file” or “read the entire document”.`,
+        detail: rows.map((f) => f.path).join("\n"),
+        files: rows,
       };
     },
   },
@@ -303,6 +350,130 @@ const SKILLS = [
       const target = uniquePath(path.join(desktopPath(), `Victor note ${stamp}.txt`));
       fs.writeFileSync(target, `${text}\n`, "utf8");
       return { ok: true, say: `Saved a note on your desktop.`, detail: target };
+    },
+  },
+  {
+    id: "write_document",
+    title: "Write a letter, application or document in Notepad",
+    level: LEVELS.SAFE,
+    args: ["request"],
+    examples: ["Write an application for leave for two days", "Write a letter to the manager about the bill"],
+    async run(ctx, args) {
+      const request = String(args.request || args.text || "").trim();
+      if (!request) return { ok: false, error: "What document should I write?" };
+      const res = await textEngine.writeDocument(ctx.store, ctx.userId, request, {});
+      if (!res.ok) return res;
+      return { ok: true, say: res.say, detail: res.detail, path: res.path, content: res.content, verified: true };
+    },
+  },
+  {
+    id: "edit_document",
+    title: "Edit or copy the current document",
+    level: LEVELS.SAFE,
+    args: ["command"],
+    examples: ["Make the second paragraph longer", "Copy the final application"],
+    async run(ctx, args) {
+      const command = String(args.command || args.text || "").trim();
+      if (!command) return { ok: false, error: "What should I change?" };
+      const res = await textEngine.editDocument(ctx.store, ctx.userId, command, {});
+      if (!res.ok) return res;
+      return { ok: true, say: res.say, detail: res.detail, path: res.path, content: res.content, verified: true };
+    },
+  },
+  {
+    id: "read_file",
+    title: "Read, summarise or open a document",
+    level: LEVELS.SAFE,
+    args: ["name", "path", "mode", "index"],
+    examples: ["Read the audit report", "Summarise my latest PDF", "Read the entire document"],
+    async run(ctx, args) {
+      const raw = String(args.path || args.name || "").trim();
+      if (!raw) return { ok: false, error: "Which file should I read?" };
+      let target = "";
+      let chosenName = path.basename(raw);
+      if (raw && raw === args.path && fs.existsSync(raw)) {
+        const checked = files.checkPath(ctx.store, ctx.userId, raw);
+        if (!checked.ok) return { ok: false, error: checked.error };
+        target = checked.path;
+      } else {
+        const { rows } = await firstMatch(ctx, raw, null, 8);
+        state.setFiles(ctx.userId, rows, raw);
+        if (!rows.length) return { ok: false, error: `I found no file for “${raw}” in your approved folders.` };
+        const index = Math.max(1, Number(args.index) || 1);
+        if (rows.length > 1 && !args.index && !args.pick) {
+          return {
+            ok: false,
+            error: `I found ${rows.length} files: ${rows.slice(0, 5).map((f, i) => `${i + 1}. ${f.name}`).join("; ")}. Which one? Say “read the first file” or give more words.`,
+            files: rows,
+          };
+        }
+        const chosen = rows[Math.min(index - 1, rows.length - 1)];
+        const checked = files.checkPath(ctx.store, ctx.userId, chosen.path);
+        if (!checked.ok) return { ok: false, error: checked.error };
+        target = chosen.path;
+        chosenName = chosen.name;
+      }
+      const doc = await files.readFile(ctx.store, ctx.userId, target, {});
+      if (!doc.ok) return doc;
+      state.setDoc(ctx.userId, doc);
+      if (!doc.text.trim()) {
+        return { ok: false, error: `I opened ${doc.name}, but I found no readable text in it. ${doc.note || ""}`.trim() };
+      }
+      const mode = String(args.mode || "").toLowerCase();
+      if (/summar|overview|short/.test(mode)) {
+        const summary = files.summarizeText(doc.text, 5);
+        return { ok: true, say: `Summary of ${doc.name}: ${summary}`, detail: doc.path, content: doc.text.slice(0, 4000), path: doc.path, verified: true };
+      }
+      const preview = doc.text.replace(/\s+/g, " ").trim().slice(0, 420);
+      return {
+        ok: true,
+        say: `I read ${doc.name} (${doc.text.length} characters${doc.pages?.length ? `, ${doc.pages.length} page(s)` : ""}${doc.sheets ? `, ${doc.sheets.length} sheet(s)` : ""}${doc.slides ? `, ${doc.slides.length} slide(s)` : ""}). It starts: ${preview}`,
+        detail: doc.path,
+        content: doc.text.slice(0, 8000),
+        path: doc.path,
+        name: doc.name,
+        verified: true,
+      };
+    },
+  },
+  {
+    id: "open_chat",
+    title: "Open a WhatsApp chat with a contact",
+    level: LEVELS.SAFE,
+    args: ["contact"],
+    examples: ["Go to Rahul on WhatsApp"],
+    async run(ctx, args) {
+      const name = String(args.contact || args.name || "").trim();
+      if (!name) return { ok: false, error: "Which contact should I open?" };
+      const found = comms.resolveContact(ctx.store, ctx.userId, name);
+      if (!found.ok) return { ok: false, error: found.error };
+      const contact = found.contact;
+      if (!contact.phone) return { ok: false, error: `Add a phone number for ${contact.name} in Settings → Contacts first.` };
+      const url = comms.whatsappUrl(contact, "");
+      await shell.openExternal(url);
+      return { ok: true, say: `Opened the WhatsApp chat with ${contact.name}.`, detail: `+${contact.phone}` };
+    },
+  },
+  {
+    id: "select_text",
+    title: "Select text in the window in front",
+    level: LEVELS.SAFE,
+    args: ["action", "target"],
+    examples: ["Select all text", "Select this paragraph", "Select the first sentence"],
+    async run(ctx, args) {
+      const res = await textEngine.runTextOp(ctx.store, ctx.userId, String(args.action || "select_all"), { target: args.target || "", position: args.position || "" });
+      return res.ok ? { ok: true, say: res.say, detail: res.detail } : res;
+    },
+  },
+  {
+    id: "clipboard_edit",
+    title: "Copy, cut, paste, undo or save in the window in front",
+    level: LEVELS.SENSITIVE,
+    args: ["action", "text", "app"],
+    examples: ["Copy this", "Paste it here", "Undo that", "Save this document"],
+    async run(ctx, args) {
+      const res = await textEngine.runTextOp(ctx.store, ctx.userId, String(args.action || "copy"), { text: args.text || "", target: args.app || args.target || "" });
+      return res.ok ? { ok: true, say: res.say, detail: res.detail } : res;
     },
   },
   {
@@ -445,15 +616,9 @@ const SKILLS = [
     async run(ctx, args) {
       const text = String(args.text || "").trim();
       if (!text) return { ok: false, error: "What should I type?" };
-      const script = [
-        "Set-Clipboard -Value " + q(text),
-        "Start-Sleep -Milliseconds 120",
-        "$w = New-Object -ComObject WScript.Shell",
-        "$w.SendKeys('^v')",
-      ].join("\n");
-      const res = await ps(script);
-      if (!res.ok) return { ok: false, error: res.err || "Typing failed." };
-      return { ok: true, say: "Typed it into the window that has focus.", detail: text.slice(0, 80) };
+      const res = await textEngine.runTextOp(ctx.store, ctx.userId, "type", { text, target: args.app || args.target || "" });
+      if (!res.ok) return res;
+      return { ok: true, say: res.say, detail: res.detail || text.slice(0, 80) };
     },
   },
   {
@@ -507,23 +672,28 @@ const SKILLS = [
       const app = String(args.app || "whatsapp").toLowerCase();
       const contact = String(args.contact || "").trim();
       const phone = String(args.phone || "").replace(/[^\d]/g, "");
-      let url;
-      if (/whatsapp/.test(app)) {
-        url = phone ? `https://wa.me/${phone}?text=${encodeURIComponent(text)}` : `https://web.whatsapp.com/send?text=${encodeURIComponent(text)}`;
-      } else if (/telegram/.test(app)) {
-        url = `https://t.me/share/url?url=&text=${encodeURIComponent(text)}`;
-      } else if (/email|mail/.test(app)) {
-        return { ok: false, error: "Use “email someone” for mail." };
-      } else {
-        url = `https://web.whatsapp.com/send?text=${encodeURIComponent(text)}`;
+      if (/email|mail/.test(app)) return { ok: false, error: "Use “email someone” for mail." };
+      if (/telegram/.test(app)) {
+        const url = `https://t.me/share/url?url=&text=${encodeURIComponent(text)}`;
+        await shell.openExternal(url);
+        return { ok: true, say: "Telegram is open with the approved text ready. Pick the chat and press send yourself. Victor did not send it.", detail: url };
       }
-      await browser.open(url);
+      if (!phone) {
+        return {
+          ok: false,
+          error: contact
+            ? `I need ${contact}'s phone number with country code before I can open the exact chat. Add it in Settings → Contacts.`
+            : "I need the contact name and phone number with country code before I can open the exact chat.",
+        };
+      }
+      if (phone.length < 8 || phone.length > 15) return { ok: false, error: "That phone number does not look right. Include the country code." };
+      const url = comms.whatsappUrl({ phone }, text);
+      await shell.openExternal(url);
       return {
         ok: true,
-        say: contact
-          ? `The message for ${contact} is ready in the Victor browser. Pick ${contact} in the chat and press send. Victor does not send it for you.`
-          : "The message is ready in the Victor browser. Pick the person and press send. Victor does not send it for you.",
-        detail: contact ? `${contact} · ${text}` : url,
+        say: `${contact ? `WhatsApp for ${contact}` : "WhatsApp"} is open with the approved message ready in the chat. Press send there yourself. Victor did not press send and cannot confirm delivery.`,
+        detail: `${contact || phone} · ${text}`,
+        sent: false,
       };
     },
   },
@@ -537,10 +707,13 @@ const SKILLS = [
       const raw = String(args.file || args.name || "").trim();
       let file = raw && fs.existsSync(raw) ? raw : "";
       if (!file) {
-        const files = await findFiles(raw, [".pdf", ".docx", ".xlsx", ".pptx", ".txt", ".png", ".jpg", ...VIDEO_EXTS], 3);
-        file = files[0] || "";
+        const hits = await findFiles(ctx, raw, [".pdf", ".docx", ".xlsx", ".pptx", ".txt", ".png", ".jpg", ...VIDEO_EXTS], 3);
+        file = hits[0] || "";
       }
       if (!file) return { ok: false, error: `I could not find “${raw}”.` };
+      const checkedFile = files.checkPath(ctx.store, ctx.userId, file);
+      if (!checkedFile.ok) return { ok: false, error: checkedFile.error };
+      file = checkedFile.path;
       const target = siteFor(args.site) || looksLikeUrl(args.site);
       if (target) await browser.open(target);
       const res = await browser.uploadFile(file);
@@ -595,10 +768,13 @@ const SKILLS = [
       const raw = String(args.file || args.name || "").trim();
       let input = raw && fs.existsSync(raw) ? raw : "";
       if (!input) {
-        const files = await findFiles(raw, VIDEO_EXTS, 3);
-        input = files[0] || "";
+        const hits = await findFiles(ctx, raw, VIDEO_EXTS, 3);
+        input = hits[0] || "";
       }
       if (!input) return { ok: false, error: `I could not find the video “${raw}”.` };
+      const checkedVideo = files.checkPath(ctx.store, ctx.userId, input);
+      if (!checkedVideo.ok) return { ok: false, error: checkedVideo.error };
+      input = checkedVideo.path;
       const start = Math.max(0, Number(args.start) || 0);
       const duration = Number(args.duration) || 0;
       const out = uniquePath(path.join(path.dirname(input), `${path.basename(input, path.extname(input))} (edited)${path.extname(input)}`));
@@ -618,8 +794,12 @@ const SKILLS = [
     examples: ["Delete the old drafts"],
     async run(ctx, args) {
       const raw = String(args.path || args.name || "").trim();
-      const targets = raw && fs.existsSync(raw) ? [raw] : await findFiles(raw, [".pdf", ".docx", ".txt", ".png", ".jpg", ...MEDIA_EXTS], 3);
+      const targets = raw && fs.existsSync(raw) ? [raw] : await findFiles(ctx, raw, [".pdf", ".docx", ".txt", ".png", ".jpg", ...MEDIA_EXTS], 3);
       if (!targets.length) return { ok: false, error: `I found nothing to delete for “${raw}”.` };
+      for (const target of targets) {
+        const checkedTarget = files.checkPath(ctx.store, ctx.userId, target);
+        if (!checkedTarget.ok) return { ok: false, error: checkedTarget.error };
+      }
       const script = [
         "Add-Type -AssemblyName Microsoft.VisualBasic",
         ...targets.map((file) =>
@@ -664,6 +844,103 @@ const SKILLS = [
       const info = await freefall.status();
       if (info.ready) return { ok: true, say: "Freefall is ready.", detail: `python: ${info.python}` };
       return { ok: false, error: info.error || "Freefall is not ready." };
+    },
+  },
+  {
+    id: "calculate",
+    title: "Calculate or convert units",
+    level: LEVELS.SAFE,
+    args: ["expression"],
+    examples: ["Calculate 12 times 8", "Convert 10 km to miles"],
+    async run(ctx, args) {
+      const raw = String(args.expression || args.text || args.query || "").trim();
+      const res = math.evaluate(raw);
+      if (!res || !res.ok) return { ok: false, error: `I could not read “${raw}” as a sum. Try “calculate 12 times 8”.` };
+      return { ok: true, say: res.text, detail: res.text };
+    },
+  },
+  {
+    id: "play_youtube",
+    title: "Search YouTube",
+    level: LEVELS.SAFE,
+    args: ["query"],
+    examples: ["Play Arijit Singh songs on YouTube"],
+    async run(ctx, args) {
+      const query = String(args.query || "").trim();
+      if (!query) return { ok: false, error: "What should I play on YouTube?" };
+      const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+      await shell.openExternal(url);
+      return { ok: true, say: `Opened YouTube results for ${query}. Pick the one you want.`, detail: url };
+    },
+  },
+  {
+    id: "clipboard_read",
+    title: "Read the clipboard",
+    level: LEVELS.SAFE,
+    args: [],
+    examples: ["What is on my clipboard"],
+    async run() {
+      const res = await ps("Get-Clipboard -Raw");
+      if (!res.ok) return { ok: false, error: res.err || "Windows did not give me the clipboard." };
+      const text = String(res.out || "").trim();
+      if (!text) return { ok: true, say: "Your clipboard is empty.", detail: "" };
+      return { ok: true, say: `Your clipboard says: ${text.slice(0, 300)}`, detail: text.slice(0, 2000) };
+    },
+  },
+  {
+    id: "clipboard_write",
+    title: "Copy text to the clipboard",
+    level: LEVELS.SENSITIVE,
+    args: ["text"],
+    examples: ["Copy hello world to clipboard"],
+    async run(ctx, args) {
+      const text = String(args.text || "").trim();
+      if (!text) return { ok: false, error: "What should I copy?" };
+      const res = await ps("Set-Clipboard -Value " + q(text));
+      if (!res.ok) return { ok: false, error: res.err || "Windows refused the clipboard change." };
+      return { ok: true, say: "Copied to your clipboard.", detail: text.slice(0, 120) };
+    },
+  },
+  {
+    id: "close_app",
+    title: "Close an app",
+    level: LEVELS.SENSITIVE,
+    args: ["app"],
+    examples: ["Close Spotify"],
+    async run(ctx, args) {
+      const name = cleanName(args.app || args.name);
+      if (!name) return { ok: false, error: "Which app should I close?" };
+      const found = await apps.resolve(name);
+      if (!found.ok) return { ok: false, error: `I could not find an app called “${name}”.` };
+      const focused = await apps.focus(name);
+      if (!focused.ok) return { ok: false, error: `${found.app.name} is not open, so there is nothing to close.` };
+      const closed = await apps.windowAction("close");
+      if (!closed.ok) return closed;
+      return { ok: true, say: `Asked ${found.app.name} to close. Check it for unsaved work.`, detail: found.app.name };
+    },
+  },
+  {
+    id: "system_power",
+    title: "Sleep, restart or shut down the PC",
+    level: LEVELS.SENSITIVE,
+    args: ["action"],
+    examples: ["Shut down my PC", "Restart the computer"],
+    async run(ctx, args) {
+      const action = String(args.action || "").toLowerCase();
+      const map = {
+        sleep: ["rundll32.exe", ["powrprof.dll,SetSuspendState", "0,1,0"]],
+        shutdown: ["shutdown.exe", ["/s", "/t", "0"]],
+        restart: ["shutdown.exe", ["/r", "/t", "0"]],
+      };
+      const entry = map[action];
+      if (!entry) return { ok: false, error: "I can sleep, restart or shut down the PC." };
+      const res = await runFile(entry[0], entry[1], { timeout: 10000 });
+      if (!res.ok) return { ok: false, error: res.err || `Windows refused the ${action} command.` };
+      return {
+        ok: true,
+        say: action === "sleep" ? "Sleeping now." : action === "restart" ? "Restarting now." : "Shutting down now.",
+        detail: action,
+      };
     },
   },
   {

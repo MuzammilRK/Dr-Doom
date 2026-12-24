@@ -241,7 +241,7 @@ export function Modal({
 const TOAST_ICONS = { ok: CheckCircle2, warn: AlertTriangle, error: XCircle, info: Info } as const;
 
 export function Toasts() {
-  const { toasts } = useApp();
+  const { toasts, dismissToast } = useApp();
   return (
     <div className="toast-stack" aria-live="polite" aria-atomic="false">
       <AnimatePresence initial={false}>
@@ -251,7 +251,7 @@ export function Toasts() {
           return (
             <motion.div
               key={t.id}
-              className={`toast ${tone}`}
+              className={`toast ${tone} ${t.sticky ? "sticky" : ""}`}
               role={tone === "error" ? "alert" : "status"}
               initial={{ opacity: 0, x: 22, scale: 0.98 }}
               animate={{ opacity: 1, x: 0, scale: 1, transition: { duration: 0.2, ease: [0.22, 1, 0.36, 1] } }}
@@ -260,6 +260,15 @@ export function Toasts() {
             >
               <Icon className="toast-ico" size={16} aria-hidden="true" />
               <span className="toast-text">{t.text}</span>
+              <button
+                type="button"
+                className="toast-close"
+                aria-label="Dismiss notification"
+                title="Dismiss"
+                onClick={() => dismissToast(t.id)}
+              >
+                <X size={13} />
+              </button>
             </motion.div>
           );
         })}

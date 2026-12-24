@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://drdoom.local/schemas/v1/device.schema.json",
+  "title": "Victor paired device",
+  "version": 1,
+  "type": "object",
+  "required": ["id", "name", "platform", "capabilities", "publicKey", "pairedAt"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "platform": { "enum": ["android", "windows"] },
+    "osVersion": { "type": "string" },
+    "appVersion": { "type": "string" },
+    "capabilities": { "type": "array", "items": { "type": "string" } },
+    "permissions": { "type": "object" },
+    "publicKey": { "type": "string", "description": "Base64 SPKI public key pinned at pairing." },
+    "pairedAt": { "type": "string", "format": "date-time" },
+    "lastSeenAt": { "type": "string", "format": "date-time" }
+  }
+}

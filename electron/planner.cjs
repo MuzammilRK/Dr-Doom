@@ -10,13 +10,35 @@
 
 const { siteFor, looksLikeUrl } = require("./sites.cjs");
 const { findWhen, stripWhen } = require("./timeparse.cjs");
+const math = require("./math.cjs");
+
+const PREFIXES = [
+  /^(?:(?:hey|hi|hello|ok|okay|so|well)[,.!]?\s+)*(?:radha|victor|dr\.?\s*doom)[,.!: ]+/i,
+  /^(?:hey|hi|hello|ok|okay|so|well)[,.!]+\s+/i,
+  /^(?:please|kindly)\s+/i,
+  /^(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+)?/i,
+  /^(?:could|can|would)\s+i\s+(?:get|have)\s+you\s+(?:to\s+)?/i,
+  /^(?:i\s+(?:want|need|would\s+like)\s+you\s+to\s+|i\s+(?:want|need|would\s+like)\s+to\s+|help\s+me\s+(?:to\s+)?|go\s+ahead\s+and\s+|let'?s\s+)/i,
+  /^(?:also|just)\s+/i,
+];
 
 function tidy(text) {
-  return String(text || "")
-    .replace(/^(?:(?:hey|okay|ok)\s+)?(?:radha|victor|dr\.?\s*doom)[,: ]+/i, "")
-    .replace(/\b(please|for me|now|right now)\b[.!?]*$/i, "")
-    .replace(/[.!?]+$/, "")
-    .trim();
+  let t = String(text || "").trim();
+  // Strip wake words, please and polite openers, in any order.
+  for (let round = 0; round < 4; round++) {
+    const before = t;
+    for (const re of PREFIXES) t = t.replace(re, "").trim();
+    if (t === before) break;
+  }
+  let prev = "";
+  while (prev !== t) {
+    prev = t;
+    t = t
+      .replace(/(?:[\s,.!?]+(?:please|for me|now|right now|thanks|thank you|ok|okay))+$/i, "")
+      .replace(/[.!?]+$/g, "")
+      .trim();
+  }
+  return t;
 }
 
 function pickSite(value) {
@@ -71,10 +93,42 @@ function messagePlan(text) {
   if ((m = text.match(/^(?:whatsapp|message|text)\s+(?:to\s+)?(.+?)\s+(?:saying|that|and say)\s+(.+)$/i))) {
     return { skill: "send_message", args: { app: /telegram/i.test(text) ? "telegram" : "whatsapp", contact: m[1], text: m[2] } };
   }
-  if ((m = text.match(/^tell\s+(.+?)\s+(?:that\s+)?(.+)$/i))) {
-    return { skill: "send_message", args: { app: "whatsapp", contact: m[1], text: m[2] } };
+  if ((m = text.match(/^tell\s+(.+?)\s+that\s+(.+)$/i))) {
+    const contact = m[1].trim();
+    if (/^me\b/i.test(contact)) return null;
+    return { skill: "send_message", args: { app: "whatsapp", contact, text: m[2] } };
+  }
+  if ((m = text.match(/^tell\s+(?!me\b)([A-Za-z][\w .'-]{0,40}?)\s+(I|I'm|I'll|I am|I will|I reached|I have|I need|I can|I was|I won't|I don't|we|we're|we'll|we are|you|he|she|it)\b\s*(.*)$/i))) {
+    const contact = m[1].trim();
+    const rest = `${m[2]}${m[3] ? ` ${m[3]}` : ""}`.trim();
+    if (!contact || /^(?:me|us)$/i.test(contact)) return null;
+    return { skill: "send_message", args: { app: "whatsapp", contact, text: rest } };
   }
   return null;
+}
+
+const COMMAND_START = /^(?:open|close|launch|start|play|search|google|find|send|type|press|take|make|create|write|set|turn|copy|paste|delete|remove|remind|calculate|compute|convert|lock|shut|restart|sleep|show|tell|call|email|message|use|switch|focus|minimi[sz]e|maximi[sz]e|volume|mute|unmute|scroll|stop|freefall|upload|trim|bin|list|check|run|execute)\b/i;
+
+/** True when the sentence starts with an action, not an open question. */
+function looksLikeCommand(text) {
+  return COMMAND_START.test(tidy(text));
+}
+
+/** Splits "open notepad then type hello" into separate commands. */
+function splitCommands(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return [];
+  const byThen = raw
+    .split(/\s*(?:;\s*|\s+(?:and\s+)?then\s+)\s*/i)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (byThen.length > 1) return byThen.slice(0, 6);
+  const byAnd = raw.split(/\s+and\s+/i).map((part) => part.trim()).filter(Boolean);
+  const commandStart = /^(?:open|launch|start|close|play|type|press|search|google|set|turn|mute|unmute|scroll|show|take|make|create|write|lock|volume|remind|find|delete|copy|switch|focus|restart|shut|sleep|calculate|convert)\b/i;
+  if (byAnd.length > 1 && byAnd.every((part) => commandStart.test(tidy(part)))) {
+    return byAnd.slice(0, 6);
+  }
+  return [raw];
 }
 
 function planRules(input) {
@@ -88,6 +142,10 @@ function planRules(input) {
 
   const reminder = reminderPlan(t);
   if (reminder) return reminder;
+
+  if (/^(?:show|list|tell me|what are|check)(?: me)?(?: my| the)? reminders?$/.test(lower) || lower === "my reminders") {
+    return { skill: "list_reminders", args: {} };
+  }
 
   // Freefall desktop agent: dry-run plan, live task, or readiness check.
   if (/^freefall status$|^(?:check|test) (?:the )?freefall(?: agent)?(?: status)?$/.test(lower)) {
@@ -106,13 +164,36 @@ function planRules(input) {
     return { skill: "freefall_agent", args: { task } };
   }
 
+  // Calculator and unit converter: sums, percent, conversions.
+  if (/^(?:calculate|compute|solve|what is|what's|whats|how much is|how many|convert|change|work out)\b/i.test(t) || /^[\d\s().+\-*/^%]+$/.test(t)) {
+    const res = math.evaluate(t);
+    if (res && res.ok) return { skill: "calculate", args: { expression: t } };
+  }
+
+  // System power.
+  if (/^(?:shut ?down|power off|turn off)(?: (?:my|the))? ?(?:pc|computer|laptop|system)$/.test(lower)) {
+    return { skill: "system_power", args: { action: "shutdown" } };
+  }
+  if (/^(?:restart|reboot)(?: (?:my|the))? ?(?:pc|computer|laptop|system)?$/.test(lower)) {
+    return { skill: "system_power", args: { action: "restart" } };
+  }
+  if (/^(?:sleep|hibernate|suspend)(?: (?:my|the))? ?(?:pc|computer|laptop)?$/.test(lower)) {
+    return { skill: "system_power", args: { action: "sleep" } };
+  }
+
   if ((m = lower.match(/\bvolume (?:to )?(\d{1,3})\s*%?/)) || (m = lower.match(/\bset (?:the )?volume to (\d{1,3})\b/))) {
     const percent = Math.max(0, Math.min(100, Number(m[1])));
     return { skill: "volume", args: { action: "set", percent } };
   }
-  if ((m = lower.match(/^(?:turn )?(?:the )?volume (up|down)$/)) || /^(mute|unmute)( the)?( sound| audio| volume)?$/.test(lower)) {
-    const action = m ? m[1] : "mute";
-    return { skill: "volume", args: { action, steps: m ? 5 : 1 } };
+  if ((m = lower.match(/^(?:turn )?(?:the )?volume (up|down)$/)) || /^(?:increase|raise|lower|decrease) (?:the )?volume$/.test(lower) || /^(mute|unmute)( the)?( sound| audio| volume)?$/.test(lower)) {
+    const action = m ? m[1] : /increase|raise/.test(lower) ? "up" : /lower|decrease/.test(lower) ? "down" : /unmute/.test(lower) ? "unmute" : "mute";
+    return { skill: "volume", args: { action: action === "unmute" ? "mute" : action, steps: m ? 5 : 1 } };
+  }
+  if ((m = t.match(/^(?:go to|open(?: chat with)?|chat with)\s+(.+?)\s+(?:on|in)\s+whatsapp$/i))) {
+    return { skill: "open_chat", args: { contact: m[1].replace(/^my\s+/i, "").trim() } };
+  }
+  if ((m = t.match(/^(?:open|show)(?: me)?\s+(?:my\s+|the\s+)?whatsapp$/i))) {
+    return { skill: "open_website", args: { site: "whatsapp" } };
   }
   if (/^(?:minimi[sz]e|minimize)(?: this| the)?( window| app| application)?$/.test(lower)) {
     return { skill: "window_control", args: { action: "minimize" } };
@@ -139,7 +220,7 @@ function planRules(input) {
     const map = { pause: "play_pause", play: "play_pause", resume: "play_pause", next: "next", previous: "previous" };
     return { skill: "media_control", args: { action: map[m[1]] } };
   }
-  if (/screenshot|screen shot|take a picture of the screen|show me what.s happening on my laptop/.test(lower)) {
+  if (/screenshot|screen shot|take a picture of the screen|capture (?:the )?screen|show me what.s happening on my laptop/.test(lower)) {
     return { skill: "screenshot", args: {} };
   }
   if (/lock (my )?(pc|computer|screen|windows)/.test(lower)) return { skill: "lock_pc", args: {} };
@@ -157,17 +238,85 @@ function planRules(input) {
   if ((m = t.match(/^(?:send\s+(?:an?\s+)?(?:email|mail)|email|mail)\s+(?:to\s+)?([^\s]+@[^\s]+)\s*(?:about|saying|with)?\s*(.*)$/i))) {
     return { skill: "send_email", args: { to: m[1], subject: (m[2] || "From Victor").slice(0, 120), body: m[2] || "" } };
   }
+  // Documents, applications and letters go straight to the writer and Notepad.
+  if (/^(?:write|draft|prepare|compose|create)\b/i.test(t) && /\b(application|letter|essay|document|paragraph|leave request|resume|cv)\b/i.test(lower)) {
+    return { skill: "write_document", args: { request: t } };
+  }
+  // Follow-up edits on the document Victor wrote.
+  if (/\b(?:make|write|edit|expand|shorten|change|rewrite)\b.*\bparagraph\b|\bparagraph\b.*\b(?:longer|shorter)\b|^replace\b.+\bwith\b.+$/i.test(t) && !/\bclipboard\b/i.test(lower)) {
+    return { skill: "edit_document", args: { command: t } };
+  }
+  if (/^(?:copy|put)\s+(?:the\s+|this\s+)?(?:final\s+)?(?:application|letter|document|text)\s*(?:to\s+(?:my\s+|the\s+)?clipboard)?$/i.test(t)) {
+    return { skill: "edit_document", args: { command: t } };
+  }
   const message = messagePlan(t);
   if (message) return message;
   if ((m = t.match(/^upload\s+(?:the\s+|my\s+)?(.+?)\s+to\s+(.+)$/i))) {
     return { skill: "upload_file", args: { file: m[1], site: pickSite(m[2]) } };
   }
+  if ((m = t.match(/^type\s+(.+?)\s+in\s+(notepad|word|vscode|vs code|excel)$/i))) return { skill: "type_text", args: { text: m[1], app: m[2] } };
   if ((m = t.match(/^type\s+(.+)/i))) return { skill: "type_text", args: { text: m[1] } };
   if ((m = t.match(/^press\s+(.+)/i))) return { skill: "press_keys", args: { keys: m[1] } };
-  if ((m = t.match(/^(?:google|search online for|search (?:the )?web for)\s+(.+)/i))) {
+
+  // Selection and clipboard in the window in front. Explicit requests only.
+  if (/^(?:select all(?: text| the text)?|select everything)$/.test(lower)) {
+    return { skill: "select_text", args: { action: "select_all" } };
+  }
+  if (/^(?:select (?:this|the current|the) paragraph|select paragraph)$/.test(lower)) {
+    return { skill: "select_text", args: { action: "select_paragraph" } };
+  }
+  if (/^select (?:the )?first paragraph$/.test(lower)) {
+    return { skill: "select_text", args: { action: "select_paragraph", position: "first" } };
+  }
+  if (/^(?:select (?:the )?first sentence|select this sentence)$/.test(lower)) {
+    return { skill: "select_text", args: { action: "select_sentence" } };
+  }
+  if (/^(?:copy this|copy (?:the )?selection|copy selected(?: text)?)$/.test(lower)) {
+    return { skill: "clipboard_edit", args: { action: "copy" } };
+  }
+  if (/^(?:cut this(?: paragraph)?|cut (?:the )?selection|cut selected(?: text)?)$/.test(lower)) {
+    return { skill: "clipboard_edit", args: { action: "cut" } };
+  }
+  if (/^(?:paste it here|paste here|paste(?: it)?|paste (?:the )?clipboard)$/.test(lower)) {
+    return { skill: "clipboard_edit", args: { action: "paste" } };
+  }
+  if (/^(?:undo that|undo(?: it)?|undo the last (?:change|edit))$/.test(lower)) {
+    return { skill: "clipboard_edit", args: { action: "undo" } };
+  }
+  if (/^(?:save this document|save the document|save this file|save it)$/.test(lower)) {
+    return { skill: "clipboard_edit", args: { action: "save" } };
+  }
+  if (/^(?:save as|save this as|save the document as)$/.test(lower)) {
+    return { skill: "clipboard_edit", args: { action: "save_as" } };
+  }
+  if (/^(?:replace this paragraph|replace the selected(?: text)?)$/.test(lower)) {
+    return { skill: "clipboard_edit", args: { action: "replace_paragraph" } };
+  }
+  if ((m = t.match(/^(?:replace\s+(?:the\s+)?selected\s+text\s+with|type this over (?:it|the selection):)\s+(.+)$/i))) {
+    return { skill: "clipboard_edit", args: { action: "replace_selection", text: m[1] } };
+  }
+  // Clipboard.
+  if (/^(?:what(?:'s| is) on (?:my )?clipboard|read (?:my |the )?clipboard|show (?:me )?(?:my |the )?clipboard|what did i copy)$/.test(lower)) {
+    return { skill: "clipboard_read", args: {} };
+  }
+  if ((m = t.match(/^(?:copy|put)\s+(.+?)\s+(?:to|into|onto|on)\s+(?:my\s+|the\s+)?clipboard$/i)) || (m = t.match(/^copy\s+(.+)$/i))) {
+    return { skill: "clipboard_write", args: { text: m[1] } };
+  }
+
+  // YouTube and web search.
+  if ((m = t.match(/^(?:play|search(?:\s+(?:for|youtube|on youtube))?|youtube)\s+(.+?)\s+on\s+youtube$/i)) || (m = t.match(/^(?:youtube|search youtube for|play on youtube)\s+(.+)$/i))) {
+    return { skill: "play_youtube", args: { query: m[1].trim() } };
+  }
+  if ((m = t.match(/^(?:google|search online for|search (?:the )?web for|search google for)\s+(.+)$/i))) {
     return { skill: "search_web", args: { query: m[1] } };
   }
   if ((m = t.match(/^(?:play|start playing|put on)\s+(.+)/i))) return { skill: "play_media", args: { name: m[1] } };
+
+  // Close one named app. "close this window" is handled above.
+  if ((m = t.match(/^(?:close|quit|exit)\s+(?:the\s+)?(.+?)(?:\s+(?:app|application|window))?$/i))) {
+    const app = m[1].trim();
+    if (app && !/^(?:this|the current|it|that)$/i.test(app)) return { skill: "close_app", args: { app } };
+  }
 
   if ((m = lower.match(/latest (pdf|document|doc|photo|picture|image|video|file|screenshot)/))) {
     return { skill: "latest_file", args: { kind: m[1] } };
@@ -180,17 +329,24 @@ function planRules(input) {
   }
   if ((m = t.match(/^(?:delete|remove|bin)\s+(.+)/i))) return { skill: "delete_file", args: { name: m[1] } };
 
+  // Math after all fixed phrases: a plain sum like "12 x 8" arrives last.
+  {
+    const res = math.evaluate(t);
+    if (res && res.ok) return { skill: "calculate", args: { expression: t } };
+  }
+
   if ((m = t.match(/^(?:open|launch|start|go to|visit|show me|bring up)\s+(.+)/i))) {
     const target = m[1].trim();
     const site = pickSite(target);
+    const bare = site.replace(/^(?:the|my)\s+/i, "").replace(/\s+(?:app|application)$/i, "").trim();
     if (/(?:radha|victor|dr\.? doom) browser/i.test(target)) return { skill: "browser_open", args: { site } };
-    if (/video|movie|clip|song|music/i.test(target) && !siteFor(site)) return { skill: "play_media", args: { name: target } };
-    if (siteFor(site) || looksLikeUrl(site)) return { skill: "open_website", args: { site: site.replace(/^the /i, "") } };
-    if (/file|document|pdf|report|sheet|photo|picture/i.test(target)) return { skill: "open_file", args: { name: target } };
-    return { skill: "open_app", args: { app: site } };
+    if (/video|movie|clip|song|music/i.test(bare) && !siteFor(bare)) return { skill: "play_media", args: { name: target } };
+    if (siteFor(bare) || looksLikeUrl(bare)) return { skill: "open_website", args: { site: bare } };
+    if (/file|document|pdf|report|sheet|photo|picture/i.test(bare) && /\.[a-z0-9]{2,5}$/i.test(bare)) return { skill: "open_file", args: { name: bare } };
+    return { skill: "open_app", args: { app: bare } };
   }
 
   return null;
 }
 
-module.exports = { planRules, tidy, pickSite, reminderPlan, messagePlan };
+module.exports = { planRules, tidy, pickSite, reminderPlan, messagePlan, splitCommands, looksLikeCommand };

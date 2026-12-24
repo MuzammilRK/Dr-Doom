@@ -6,10 +6,33 @@ const IMAGE_EXTS = [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", "
 // OCR is slow on big files, so we cap the number of scanned pages per file.
 const MAX_OCR_PAGES = 40;
 const MIN_PAGE_TEXT = 25;
+const TEXT_EXTS = new Set([
+  "txt", "md", "markdown", "json", "csv", "tsv", "html", "htm", "xml", "log", "js", "mjs", "cjs", "ts", "tsx", "jsx",
+  "py", "c", "cpp", "h", "hpp", "java", "cs", "go", "rs", "sql", "yml", "yaml", "ini", "cfg", "conf", "toml", "sh",
+  "bat", "ps1", "css", "scss", "vue", "svelte", "rb", "php", "swift", "kt", "rtf",
+]);
 
 function cleanText(raw) {
   return String(raw || "")
     .replace(/\s+/g, " ")
+    .trim();
+}
+
+function htmlToText(html) {
+  return String(html || "")
+    .replace(/<(script|style|noscript|template|svg)[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<\/(p|div|section|article|h[1-6]|li|tr|br)\s*>/gi, "\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n\s*\n\s*\n+/g, "\n\n")
     .trim();
 }
 
@@ -30,7 +53,7 @@ async function ocrPdfPage(page, pageNumber, onProgress) {
   return result;
 }
 
-async function extractPdf(filePath, name, onProgress) {
+async function extractPdf(filePath, name, onProgress, options = {}) {
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   const data = new Uint8Array(fs.readFileSync(filePath));
   const pdf = await pdfjs.getDocument({
@@ -43,16 +66,18 @@ async function extractPdf(filePath, name, onProgress) {
   const pages = [];
   let ocrPages = 0;
   let ocrSkipped = 0;
+  const allowOcr = options.ocr !== false;
+  const maxPages = Math.max(1, Math.min(2000, Number(options.maxPages) || 600));
   try {
-    for (let n = 1; n <= pdf.numPages; n++) {
+    const total = Math.min(pdf.numPages, maxPages);
+    for (let n = 1; n <= total; n++) {
       let page;
       try {
         page = await pdf.getPage(n);
         const content = await page.getTextContent();
         let text = cleanText(content.items.map((item) => item.str || "").join(" "));
         if (text.length < MIN_PAGE_TEXT) {
-          // No useful text layer: this is a scanned page, so read the pixels.
-          if (ocrPages < MAX_OCR_PAGES) {
+          if (allowOcr && ocrPages < MAX_OCR_PAGES) {
             try {
               const ocr = await ocrPdfPage(page, n, onProgress);
               if (ocr.text && ocr.text.length > text.length) {
@@ -61,9 +86,9 @@ async function extractPdf(filePath, name, onProgress) {
                 pages.push({ page: n, text, ocr: true, confidence: ocr.confidence });
               }
             } catch {
-              // Keep whatever the text layer had.
+              /* Keep whatever the text layer had. */
             }
-          } else {
+          } else if (allowOcr) {
             ocrSkipped += 1;
           }
         }
@@ -78,9 +103,10 @@ async function extractPdf(filePath, name, onProgress) {
   }
 
   const noteParts = [];
-  if (!pages.length) noteParts.push("This PDF has no readable text, even with OCR.");
+  if (!pages.length) noteParts.push(allowOcr ? "This PDF has no readable text, even with OCR." : "This PDF has no text layer on its first pages.");
   if (ocrPages) noteParts.push(`OCR read ${ocrPages} scanned page(s) on this computer.`);
-  if (ocrSkipped) noteParts.push(`${ocrSkipped} scanned page(s) were skipped because the file is long.`);
+  if (ocrSkipped) noteParts.push(`${ocrSkipped} scanned page(s) were skipped in indexing mode.`);
+  if (pdf.numPages > maxPages) noteParts.push(`Only the first ${maxPages} of ${pdf.numPages} pages were read.`);
   return {
     name,
     kind: "pdf",
@@ -117,28 +143,79 @@ async function extractFromFile(filePath, options = {}) {
   const name = path.basename(filePath);
   if (ext === ".pdf") {
     try {
-      return await extractPdf(filePath, name, options.onProgress);
+      return await extractPdf(filePath, name, options.onProgress, options);
     } catch (err) {
       return { name, kind: "pdf", text: "", pages: [], error: `Could not read PDF: ${err.message}` };
     }
   }
   if (IMAGE_EXTS.includes(ext)) {
+    if (options.ocr === false) return { name, kind: "image", text: "", pages: [], note: "Image text needs OCR." };
     return extractImage(filePath, name, ext);
   }
   if (ext === ".docx" || ext === ".doc") {
     try {
       const mammoth = require("mammoth");
       const result = await mammoth.extractRawText({ path: filePath });
-      return { name, kind: "docx", text: String(result.value || ""), pages: [] };
+      return { name, kind: "docx", text: String(result.value || ""), pages: [], note: ext === ".doc" ? "Read with the Word-compatible reader." : undefined };
     } catch (err) {
-      return { name, kind: "docx", text: "", pages: [], error: `Could not read document: ${err.message}` };
+      return {
+        name,
+        kind: "docx",
+        text: "",
+        pages: [],
+        error: ext === ".doc" ? "Old .doc files cannot be read here. Open it in Word and save it as .docx, or use a .txt copy." : `Could not read document: ${err.message}`,
+      };
     }
   }
-  if (["txt", "md", "json", "csv", "html", "js", "ts", "py"].includes(ext.replace(".", ""))) {
-    const text = fs.readFileSync(filePath, "utf8");
-    return { name, kind: "text", text, pages: [] };
+  if (ext === ".xlsx" || ext === ".xlsm") {
+    try {
+      const office = require("./office.cjs");
+      return await office.extractXlsx(filePath, name);
+    } catch (err) {
+      return { name, kind: "xlsx", text: "", pages: [], error: `Could not read spreadsheet: ${err.message}` };
+    }
   }
-  return { name, kind: ext.replace(".", "") || "file", text: "", pages: [], note: "No text extraction for this file type." };
+  if (ext === ".xls") {
+    return { name, kind: "xls", text: "", pages: [], error: "Old .xls files need Excel. Open it and save as .xlsx, or export to .csv." };
+  }
+  if (ext === ".pptx") {
+    try {
+      const office = require("./office.cjs");
+      return await office.extractPptx(filePath, name);
+    } catch (err) {
+      return { name, kind: "pptx", text: "", pages: [], error: `Could not read presentation: ${err.message}` };
+    }
+  }
+  if (ext === ".ppt") {
+    return { name, kind: "ppt", text: "", pages: [], error: "Old .ppt files need PowerPoint. Open it and save as .pptx." };
+  }
+  if (ext === ".zip") {
+    try {
+      const office = require("./office.cjs");
+      const zip = office.readZip(filePath);
+      const names = zip.names().slice(0, 300);
+      return {
+        name,
+        kind: "zip",
+        text: names.join("\n"),
+        pages: [],
+        note: `This ZIP holds ${zip.entries.size} entries. Listed the first ${names.length}.`,
+      };
+    } catch (err) {
+      return { name, kind: "zip", text: "", pages: [], error: `Could not list ZIP: ${err.message}` };
+    }
+  }
+  const bare = ext.replace(".", "");
+  if (TEXT_EXTS.has(bare)) {
+    try {
+      const raw = fs.readFileSync(filePath, "utf8");
+      const text = bare === "html" || bare === "htm" ? htmlToText(raw) : raw;
+      return { name, kind: bare === "html" || bare === "htm" ? "html" : "text", text, pages: [] };
+    } catch (err) {
+      return { name, kind: "text", text: "", pages: [], error: `Could not read file: ${err.message}` };
+    }
+  }
+  return { name, kind: bare || "file", text: "", pages: [], note: "No text extraction for this file type." };
 }
 
 function pickSentences(text, count = 8) {
@@ -169,4 +246,4 @@ function findTopics(text, max = 8) {
   return topics;
 }
 
-module.exports = { extractFromFile, pickSentences, findTopics, IMAGE_EXTS };
+module.exports = { extractFromFile, pickSentences, findTopics, IMAGE_EXTS, htmlToText };

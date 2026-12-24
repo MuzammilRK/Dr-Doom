@@ -8,6 +8,8 @@
  */
 const fs = require("fs");
 const path = require("path");
+const audioVad = require("./audio/vad.cjs");
+const denoise = require("./audio/denoise.cjs");
 
 const MODEL_ID = "whisper-small";
 const ENGINE = "sherpa-onnx";
@@ -57,9 +59,10 @@ const LANGUAGES = [
 function modelDir() {
   const custom = process.env.RADHA_STT_MODEL;
   if (custom) return custom;
+  // Native sherpa-onnx cannot open files inside app.asar. A packaged app
+  // must use the real files in app.asar.unpacked.
   const base = __dirname.replace(/app\.asar([\\/])/, "app.asar.unpacked$1");
-  const inApp = path.join(base, "models", MODEL_ID);
-  if (fs.existsSync(inApp)) return inApp;
+  if (base !== __dirname) return path.join(base, "models", MODEL_ID);
   return path.join(__dirname, "models", MODEL_ID);
 }
 
@@ -218,8 +221,47 @@ async function transcribe(payload = {}) {
     return { ok: false, local: true, error: "The audio could not be read." };
   }
   const lang = languageToIso(language);
+  const rate = Number(sampleRate) || 16000;
+  // Speech check first: silence, clicks and noise must not reach Whisper,
+  // because Whisper can invent words on music or static.
+  let vadInfo = null;
   try {
-    let text = await decodeSamples(samples, Number(sampleRate) || 16000, lang);
+    vadInfo = audioVad.analyze(samples, rate);
+  } catch {
+    vadInfo = null;
+  }
+  if (vadInfo && vadInfo.ok && !vadInfo.speechDetected) {
+    return {
+      ok: true,
+      local: true,
+      engine: ENGINE,
+      model: MODEL_ID,
+      language: lang,
+      text: "",
+      reason: "no-speech",
+      vad: { speechMs: vadInfo.speechMs, speechRatio: vadInfo.speechRatio, segments: vadInfo.segments, ms: vadInfo.ms },
+      denoised: false,
+      ms: 0,
+    };
+  }
+  // Clean background noise on this PC before recognition. If the denoiser
+  // is missing or fails, the original audio is used and the text still works.
+  let denoised = false;
+  let denoiseMs = 0;
+  if (payload.denoise !== false) {
+    try {
+      const cleaned = denoise.enhance(samples, rate);
+      denoiseMs = cleaned.ms || 0;
+      if (cleaned.ok && cleaned.samples && cleaned.samples.length > 1600) {
+        samples = cleaned.samples;
+        denoised = true;
+      }
+    } catch {
+      denoised = false;
+    }
+  }
+  try {
+    let text = await decodeSamples(samples, denoised ? denoise.SAMPLE_RATE : rate, lang);
     // Whisper can repeat an empty phrase on silence. Keep only real text.
     text = text.replace(/\s+/g, " ").trim();
     const soundTag = /^[\[(]?\s*(silence|blank audio|no audio|static|music|upbeat music|inaudible|noise|applause|laughter|coughing|sighing|background noise|cheering)\s*[\])]?\.?$/i;
@@ -230,7 +272,21 @@ async function transcribe(payload = {}) {
       .replace(/\s+/g, " ")
       .trim();
     stats.lastMs = Math.round((stats.lastMs || 0));
-    return { ok: true, local: true, engine: ENGINE, model: MODEL_ID, language: lang, text, ms: stats.lastMs };
+    return {
+      ok: true,
+      local: true,
+      engine: ENGINE,
+      model: MODEL_ID,
+      language: lang,
+      text,
+      ms: stats.lastMs,
+      denoised,
+      denoiseMs,
+      vad: vadInfo && vadInfo.ok
+        ? { speechMs: vadInfo.speechMs, speechRatio: vadInfo.speechRatio, segments: vadInfo.segments, ms: vadInfo.ms }
+        : null,
+      reason: text ? undefined : "empty",
+    };
   } catch (err) {
     loadError = err instanceof Error ? err.message : String(err);
     // A failed recognizer is rebuilt on the next call.

@@ -46,10 +46,12 @@ import {
   dictatingNow,
   languageCode,
   startDictation,
-  startListening,
   stopDictation,
   stopListening,
+  voiceConversationOwner,
 } from "./voice";
+import { pointerArbiter } from "./inputArbiter.mjs";
+import { handleVoicePointerUtterance, setGesturePointerActive } from "./voicePointer";
 
 export type HandsFreeStatus = "off" | "starting" | "active" | "paused" | "frozen" | "halted" | "error";
 export type MicStatus = "unknown" | "off" | "listening" | "ready" | "denied" | "error" | "unsupported";
@@ -336,11 +338,52 @@ function note(text: string, tone: HandsFreeLogRow["tone"] = "info") {
  * The only way an intent reaches the system pointer.
  * Returns the router decision so the panel can show why nothing happened.
  */
+function arbiterAction(intent: HandsFreeIntent): string {
+  switch (intent.type) {
+    case "move":
+    case "move-by":
+      return "move";
+    case "click":
+      return "click";
+    case "double-click":
+      return "double-click";
+    case "right-click":
+      return "right-click";
+    case "press":
+    case "drag":
+      return "drag";
+    case "right-press":
+      return "right-press";
+    case "release":
+    case "drop":
+    case "right-release":
+      return "release";
+    case "scroll":
+      return "scroll";
+    case "freeze":
+    case "stop":
+      return "stop";
+    case "resume":
+      return "move";
+    default:
+      return "other";
+  }
+}
+
 function send(intent: HandsFreeIntent, source: "gesture" | "voice" | "ui") {
   const decision = router.submit(intent, source, performance.now());
   if (!decision.allowed) {
     if (!ROUTER_QUIET.has(decision.reason)) note(`Blocked: ${decision.reason}`, "warn");
     return decision;
+  }
+  // One mouse owner: the voice pointer and the hand gesture pointer must not
+  // fight. Release and stop always pass so a button can never stay down.
+  const gateDecision = pointerArbiter.request(source, arbiterAction(intent));
+  if (!gateDecision.allowed) {
+    if (gateDecision.reason !== "voice-priority" && gateDecision.reason !== "gesture-priority") {
+      note(`Pointer busy: ${gateDecision.reason}`, "warn");
+    }
+    return { allowed: false, reason: gateDecision.reason } as typeof decision;
   }
   // A move happens up to 60 times a second. The panel only needs the label
   // once, or it would re-render on every camera frame. A click or a drag stays
@@ -633,9 +676,19 @@ export async function setSim(on: boolean, pose?: SimPose) {
   note(`Test feed on: ${next} pose.`, "ok");
 }
 
+let gestureArbiterOn = false;
+function setGestureControl(on: boolean) {
+  if (gestureArbiterOn === on) return;
+  gestureArbiterOn = on;
+  setGesturePointerActive(on);
+}
+
 function onHandFrame(frame: HandFrame) {
   const snaps = handsfree.snapshot;
-  if (!snaps.enabled || snaps.paused) return;
+  if (!snaps.enabled || snaps.paused) {
+    setGestureControl(false);
+    return;
+  }
   const settings = settingsNow();
   const now = frame.now;
 
@@ -699,7 +752,8 @@ function onHandFrame(frame: HandFrame) {
   // Only a pointing index finger, or a finger that is dragging, moves the arrow.
   // The arrow itself runs on its own 60 Hz loop, so a slow camera never makes
   // the pointer stutter.
-  const canMove = res.point && (res.state === "pointing" || res.dragging);
+  const canMove = res.point && (res.state === "pointing" || res.dragging) && !handsfree.snapshot.frozen;
+  setGestureControl(!!(res.present && canMove));
   if (canMove && res.point && !handsfree.snapshot.frozen) {
     const raw = { x: settings.invertX ? 1 - res.point.x : res.point.x, y: res.point.y };
     const mapped = mapPoint(raw, settings.calibration, settings.sensitivity);
@@ -747,6 +801,29 @@ function onHandFrame(frame: HandFrame) {
 function handleSpoken(text: string, confidence: number) {
   const clean = String(text || "").trim();
   if (!clean) return;
+  // Victor's conversation controller owns speech while always-listening is on.
+  if (voiceConversationOwner() === "voice-loop") return;
+  handsfree.patch({ heard: clean });
+  // Spoken pointer commands use the dedicated Voice Pointer Controller when
+  // they match. Short hand commands such as “click” still reach the gesture
+  // router when the voice pointer is off.
+  void handleVoicePointerUtterance(clean)
+    .then((vp) => {
+      if (!vp.handled) {
+        handleSpokenRest(clean, confidence);
+        return;
+      }
+      handsfree.patch({
+        lastIntent: "voice pointer",
+        lastSource: "voice",
+        notice: vp.reply || (vp.silent ? "Voice pointer command." : ""),
+      });
+      if (vp.reply && !vp.silent) note(vp.reply, vp.ok ? "ok" : "warn");
+    })
+    .catch(() => handleSpokenRest(clean, confidence));
+}
+
+function handleSpokenRest(clean: string, confidence: number) {
   handsfree.patch({ heard: clean });
 
   const pending = handsfree.snapshot.confirm;
@@ -830,60 +907,28 @@ function startWebVoice() {
   void dictationLoop();
 }
 
-function startCloudVoice() {
-  if (!voiceWanted) return;
-  const ok = startListening({
-    onFinal: (text, confidence) => {
-      handsfree.patch({ listening: false });
-      handleSpoken(text, typeof confidence === "number" ? confidence : 0.9);
-    },
-    onInterim: (text) => {
-      if (text) handsfree.patch({ heard: text });
-    },
-    onError: (message) => {
-      handsfree.patch({ listening: false });
-      if (/not-allowed|denied|permission/i.test(message)) {
-        voiceWanted = false;
-        handsfree.patch({ mic: { status: "denied", detail: "Microphone access was refused. Allow it in Windows, then try again." } });
-        note("Microphone permission refused", "error");
-        return;
-      }
-      // Chrome speech needs a network service. Scribe works without it.
-      if (voiceMode === "web" && dictationSupported()) {
-        voiceMode = "dictation";
-        handsfree.log("Switching to the Scribe microphone.", "warn");
-        clearRestart();
-        void dictationLoop();
-        return;
-      }
-      voiceWanted = false;
-      handsfree.patch({ mic: { status: "error", detail: `Microphone: ${message}` } });
-    },
-    onEnd: () => {
-      handsfree.patch({ listening: false });
-      scheduleRestart();
-    },
-  });
-  if (ok) {
-    handsfree.patch({ mic: { status: "listening", detail: "Listening for short pointer commands." }, listening: true });
-  } else if (dictationSupported()) {
-    voiceMode = "dictation";
-    void dictationLoop();
-  } else {
-    voiceWanted = false;
-    handsfree.patch({ mic: { status: "unsupported", detail: "This PC has no speech input for the app." } });
-  }
-}
-
+// One microphone pipeline: hands-free voice commands use the shared local
+// dictation stream, never a second browser microphone capture.
 async function dictationLoop() {
   if (!voiceWanted || turnBusy) return;
   turnBusy = true;
+  // Yield the microphone while Victor's voice loop owns the conversation.
+  if (voiceConversationOwner() === "voice-loop") {
+    turnBusy = false;
+    handsfree.patch({ listening: false, mic: { status: "listening", detail: "Victor always-listening owns the microphone." } });
+    window.setTimeout(() => void dictationLoop(), 1000);
+    return;
+  }
   handsfree.patch({ listening: true, mic: { status: "listening", detail: "Listening for one short command." } });
   const ok = await startDictation(
     {
       onFinal: (text) => {
         turnBusy = false;
         handsfree.patch({ listening: false });
+        if (voiceConversationOwner() === "voice-loop") {
+          window.setTimeout(() => void dictationLoop(), 800);
+          return;
+        }
         handleSpoken(text, 0.92);
         window.setTimeout(() => void dictationLoop(), 400);
       },
@@ -1002,6 +1047,7 @@ function finishCalibration() {
 
 function attachHands(on: boolean) {
   handSinkOn = on;
+  if (!on) setGestureControl(false);
   // While the test feed runs, real camera frames must not fight the fake ones.
   setHandSink(
     on

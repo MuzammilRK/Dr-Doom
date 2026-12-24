@@ -6,11 +6,14 @@ export type Page =
   | "reliability"
   | "automation"
   | "commands"
+  | "voice"
   | "analysis"
   | "vault"
   | "agents"
   | "files"
   | "history"
+  | "memory"
+  | "devices"
   | "settings";
 
 export type SkillLevel = "safe" | "sensitive" | "high";
@@ -132,9 +135,58 @@ export interface Prefs {
   reduceMotion: boolean;
   lowGraphics: boolean;
   elevenLabsKey: string;
+  /** True when the key is in the secure vault. The raw key never reaches the UI. */
+  hasElevenLabsKey?: boolean;
+  elevenKeyMask?: string;
+  /** ElevenLabs model and voice shaping. */
+  ttsModel?: string;
+  voiceStability?: number;
+  voiceSimilarity?: number;
+  voiceStyle?: number;
+  /** Windows fallback runs only when the user turns it on. */
+  voiceFallbackEnabled?: boolean;
+  /** Wake-word sensitivity: 0.2 strict … 0.95 loose. */
+  wakeSensitivity?: number;
+  /** Voice pointer settings and its priority against the gesture pointer. */
+  voicePointer?: {
+    speed?: number;
+    stepPx?: number;
+    smoothMs?: number;
+    scrollStep?: number;
+    priority?: "voice" | "gesture";
+    feedback?: boolean;
+  };
+  voicePointerFeedback?: boolean;
+  pointerPriority?: "voice" | "gesture";
   llmKey: string;
   llmBaseUrl: string;
   llmModel: string;
+  /** auto | ollama | llamacpp | openai */
+  llmProvider?: string;
+  /** Start the local wake-word loop with the app. */
+  alwaysListening?: boolean;
+  /** Chosen microphone device id. Empty means the Windows default. */
+  audioInputId?: string;
+  /** Clean speech with the local GTCRN denoiser before recognition. */
+  noiseSuppression?: boolean;
+  /** Check speech against the enrolled local voice profile. */
+  speakerRecognition?: boolean;
+  /** 0.2 strict … 0.95 loose voice match sensitivity. */
+  speakerSensitivity?: number;
+  /** Optional SearXNG instance for structured web results. */
+  webSearxngUrl?: string;
+  /** Ollama keep-alive, for example "5m" or "30m". */
+  llmKeepAlive?: string;
+  /** Optional installed fallback model name. */
+  llmFallbackModel?: string;
+  llmTimeoutMs?: number;
+  llmLoadTimeoutMs?: number;
+  llmFirstTokenTimeoutMs?: number;
+  llmIdleTimeoutMs?: number;
+  /** Extra folders or drives the user approved for file access. */
+  approvedFolders?: string[];
+  /** Apps Victor may type into after checking the window in front. */
+  textAllowedApps?: string[];
   simulateRecovery: boolean;
   visionGestures?: boolean;
   visionStartWithApp?: boolean;
@@ -425,6 +477,280 @@ export interface SearchResult {
   title: string;
   url: string;
   snippet: string;
+  date?: string;
+  provider?: string;
+}
+
+export interface Contact {
+  id: string;
+  name: string;
+  phone: string;
+  aliases?: string[];
+  createdAt?: string;
+}
+
+export interface FileHit {
+  path: string;
+  name: string;
+  dir?: string;
+  ext?: string;
+  size?: number;
+  mtimeMs?: number;
+  snippet?: string;
+}
+
+export interface FileIndexStatus {
+  ok: boolean;
+  building: boolean;
+  files: number;
+  contentIndexed: number;
+  builtAt: string | null;
+  truncated: boolean;
+  lastError?: string;
+  roots: { path: string; name: string; kind: string }[];
+}
+
+export interface FileSearchResult {
+  ok: boolean;
+  query: string;
+  total?: number;
+  files: FileHit[];
+  error?: string;
+  note?: string;
+}
+
+export interface ModelHealth {
+  ok: boolean;
+  provider: string;
+  model: string;
+  state: string;
+  manager?: {
+    state: string;
+    wantedModel: string;
+    wantedInstalled: boolean;
+    installed: string[];
+    fallback: string;
+    keepAlive: string;
+    recommended: string;
+    activeRequests: number;
+  };
+  error?: string;
+}
+
+export interface MemoryFact {
+  id: string;
+  text: string;
+  kind: string;
+  source: string;
+  createdAt: string;
+}
+
+export interface WritingSample {
+  id: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface WritingStyle {
+  samples: number;
+  avgWords: number;
+  avgChars: number;
+  contractions: boolean;
+  emoji: boolean;
+  exclamation: boolean;
+  question: boolean;
+  greetings: string[];
+  closings: string[];
+  tone: string;
+  lowercaseStart: boolean;
+}
+
+export interface MemoryState {
+  ok: boolean;
+  memoryEnabled: boolean;
+  facts: MemoryFact[];
+  samples: WritingSample[];
+  summaries: { id: string; text: string; createdAt: string }[];
+  style: WritingStyle;
+  styleGuide: string;
+  conversationTurns: number;
+}
+
+export interface IntegrationSource {
+  id: string;
+  name: string;
+  mode: "active" | "installed" | "reference";
+  role: string;
+  usedBy: string;
+  installed: boolean;
+  folder: string;
+}
+
+export interface LlmStatus {
+  ok: boolean;
+  provider: string;
+  model: string;
+  hasCloudKey: boolean;
+  capabilities: { cpus: number; totalMemGB: number; recommended: string };
+  local: {
+    ollama: { base: string; available: boolean; models: string[] };
+    llamacpp: { base: string; available: boolean; models: string[] };
+  };
+  providers: { name: string; title: string; model: string; local: boolean; available: boolean }[];
+  manager?: {
+    state: string;
+    wantedModel: string;
+    wantedInstalled: boolean;
+    installed: string[];
+    fallback: string;
+    keepAlive: string;
+    recommended: string;
+    activeRequests: number;
+  };
+}
+
+export interface BackgroundSettings {
+  startWithWindows: boolean;
+  closeToTray: boolean;
+  alwaysListening?: boolean;
+  wakeWordAfterClose?: boolean;
+  microphoneReleasedOnClose?: boolean;
+}
+
+export interface VadReport {
+  ok: boolean;
+  engine?: string;
+  model?: string;
+  local?: boolean;
+  totalMs?: number;
+  speechMs?: number;
+  speechRatio?: number;
+  segments?: number;
+  speechDetected?: boolean;
+  ms?: number;
+  error?: string;
+  reason?: string;
+}
+
+export interface SpeakerCheck {
+  ok: boolean;
+  enrolled: boolean;
+  decision: "match" | "uncertain" | "none" | "skipped";
+  score: number | null;
+  threshold?: number;
+  uncertainThreshold?: number;
+  reason?: string;
+  message?: string;
+  model?: string;
+  ms?: number;
+  error?: string;
+}
+
+export interface SpeakerStatus {
+  ok: boolean;
+  engine?: string;
+  model?: string;
+  local?: boolean;
+  loaded?: boolean;
+  enrolled: boolean;
+  samples?: number;
+  updatedAt?: string | null;
+  encrypted?: boolean;
+  profileFile?: string;
+  error?: string;
+  reason?: string;
+}
+
+export interface AudioEngineStatus {
+  ok: boolean;
+  engine?: string;
+  model?: string;
+  local?: boolean;
+  loaded?: boolean;
+  error?: string;
+  reason?: string;
+}
+
+export interface AudioStatus {
+  ok: boolean;
+  error?: string;
+  vad?: AudioEngineStatus;
+  denoise?: AudioEngineStatus;
+  speaker?: SpeakerStatus;
+  stt?: { ok: boolean; engine?: string; model?: string; local?: boolean; loaded?: boolean; lastMs?: number; error?: string; languages?: { code: string; label: string }[] } | null;
+  wake?: { ok: boolean; engine?: string; model?: string; wakeWord?: string; local?: boolean; error?: string } | null;
+}
+
+export interface DeviceInfo {
+  id: string;
+  name: string;
+  platform: string;
+  osVersion: string;
+  appVersion: string;
+  capabilities: string[];
+  permissions: Record<string, boolean>;
+  battery: number | null;
+  pairedAt: string | null;
+  lastSeenAt: string | null;
+  online: boolean;
+  connectedAt: string | null;
+  remoteAddress: string;
+}
+
+export interface DeviceTaskRow {
+  taskId: string;
+  capability: string;
+  sourceDeviceId: string;
+  sourceName?: string;
+  targetDeviceId: string;
+  targetName?: string;
+  status: "sent" | "waiting-approval" | "done" | "failed" | "denied" | "timeout";
+  parameters?: Record<string, unknown>;
+  detail?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface PairInvite {
+  ok: boolean;
+  code?: string;
+  port?: number;
+  host?: string;
+  addresses?: string[];
+  expiresAt?: string;
+  pairingText?: string;
+  error?: string;
+}
+
+export interface DeviceApproval {
+  approvalId: string;
+  taskId: string;
+  deviceId: string;
+  deviceName?: string;
+  capability: string;
+  parameters?: Record<string, unknown>;
+  expiresAt: string;
+  status: string;
+}
+
+export interface DevicesSnapshot {
+  ok: boolean;
+  error?: string;
+  gateway: {
+    running: boolean;
+    port: number;
+    addresses: string[];
+    host: string;
+    error: string;
+    pcDeviceId?: string;
+    pcName?: string;
+  };
+  devices: DeviceInfo[];
+  onlineCount: number;
+  invites: { code: string; expiresAt: string }[];
+  tasks: DeviceTaskRow[];
+  approvals?: DeviceApproval[];
+  capabilities?: { id: string; title: string; risk: string }[];
 }
 
 export interface RadhaAction {

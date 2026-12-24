@@ -25,9 +25,23 @@ computer vision/
 cursor control/
 system automation/
 user ai agents/
+new repos/
+vendor/
+
+# Android build output and local SDK path
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.jks
+*.keystore
 
 # OS and editor files
 Thumbs.db
 .DS_Store
 .vscode/
 .idea/
+
+# Third-party archive folders kept out of commits
+controlling/
+voice recognition/

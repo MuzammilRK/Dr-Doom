@@ -239,6 +239,7 @@ function seed(): AppData {
 }
 
 let data = seed();
+let contacts: import("./types").Contact[] = [];
 
 function bootstrap(): AppData {
   return JSON.parse(JSON.stringify(data));
@@ -310,7 +311,7 @@ function advance(taskId: string) {
 
 function reply(text: string): { reply: string; action?: RadhaAction } {
   const t = text.toLowerCase().trim();
-  if (/^(hi|hello|hey)\b/.test(t)) return { reply: "Hello. I am Victor, the AI assistant inside Dr Doom. What should we work on?" };
+  if (/^(hi|hello|hey)\b/.test(t)) return { reply: "Hey. What should we work on?" };
   if (/camera on|start camera|turn on the camera/.test(t)) return { reply: "Camera on. Show your hand to move around.", action: { type: "camera", on: true } };
   if (/camera off|stop camera/.test(t)) return { reply: "Camera off. I am not looking any more.", action: { type: "camera", on: false } };
   if (/look at this|what do you see|what is this/.test(t)) return { reply: "Let me have a look.", action: { type: "look" } };
@@ -334,7 +335,7 @@ function reply(text: string): { reply: string; action?: RadhaAction } {
     return { reply: "Switching the theme.", action: { type: "theme", theme: t.includes("dark") ? "dark" : "light" } };
   }
   if (/^(read|make|write|create|summar|analyz)/.test(t)) {
-    return { reply: "Understood. I put your words in New Task. Add your files there, then say start.", action: { type: "draft-task", instruction: text } };
+    return { reply: "Writing, file reading and research run in the Windows app. In this preview I cannot open Notepad or read your files." };
   }
   return { reply: "This is the preview build, so I answer from a small local script. In the Windows app I run the full engine, plan the work and use my agents." };
 }
@@ -458,9 +459,71 @@ export function installWebBridge() {
         { title: `Preview result for “${query}”`, snippet: "Web search runs in the Windows app.", url: "https://example.com" },
       ],
     }),
+    research: async (query) => ({
+      ok: false,
+      query,
+      error: "Live web research runs in the Windows app.",
+      sources: [],
+    }),
+    llmHealth: async () => ({ ok: false, provider: "", model: "", state: "offline", error: "Model detection runs in the Windows app." }),
+    llmWarmup: async () => ({ ok: false, error: "Ollama warm-up runs in the Windows app." }),
+    llmCancel: async () => ({ ok: true, cancelled: 0 }),
+    contactsList: async () => ({ ok: true, contacts: contacts }),
+    contactsAdd: async ({ name, phone, aliases }) => {
+      const clean = String(name || "").trim();
+      const digits = String(phone || "").replace(/\D/g, "");
+      if (clean.length < 2) return { ok: false, error: "Add a contact name." };
+      if (digits.length < 8) return { ok: false, error: "Add a phone number with country code." };
+      const contact = { id: `ct-${Date.now()}`, name: clean, phone: digits, aliases: aliases || [] };
+      contacts.push(contact);
+      return { ok: true, contact };
+    },
+    contactsRemove: async (id) => {
+      const before = contacts.length;
+      contacts = contacts.filter((c) => c.id !== id);
+      return { ok: true, removed: before - contacts.length };
+    },
+    filesStatus: async () => ({
+      ok: false,
+      building: false,
+      files: 0,
+      contentIndexed: 0,
+      builtAt: null,
+      truncated: false,
+      error: "File indexing runs in the Windows app.",
+      roots: [],
+    }),
+    filesDrives: async () => ({ ok: false, drives: [] }),
+    filesPickFolder: async () => ({ ok: false, error: "Folder access runs in the Windows app." }),
+    filesApprove: async () => ({ ok: false, error: "Folder access runs in the Windows app." }),
+    filesRemoveApproved: async () => ({ ok: false }),
+    filesRebuildIndex: async () => ({ ok: false, building: false, files: 0, contentIndexed: 0, builtAt: null, truncated: false, roots: [] }),
+    filesSearch: async (payload) => ({ ok: false, query: payload.query, files: [], error: "File search runs in the Windows app." }),
+    filesRead: async () => ({ ok: false, error: "File reading runs in the Windows app." }),
+    filesOpenPath: async () => ({ ok: false, error: "Opening files runs in the Windows app." }),
+    textActiveWindow: async () => ({ process: "preview", title: "" }),
     speak: async () => ({ ok: false, reason: "no-key" }),
+    speakStream: async (payload) => ({ ok: false, streamId: payload.streamId, reason: "desktop-only", error: "Streaming speech needs the Windows app." }),
+    speakCancel: async () => ({ ok: true, cancelled: false }),
+    elevenStatus: async () => ({
+      ok: false,
+      state: "unavailable",
+      reason: "desktop-only",
+      message: "ElevenLabs runs in the Windows app.",
+      voices: [],
+      quota: null,
+      hasKey: false,
+    }),
+    keyStatus: async () => ({ ok: true, hasKey: false, mask: "" }),
+    keySet: async () => ({ ok: false, error: "The secure key vault needs the Windows app." }),
+    keyClear: async () => ({ ok: true, hasKey: false }),
     transcribe: async () => ({ ok: false, local: true, reason: "desktop-only", error: "Local speech input needs the Windows app." }),
     speechStatus: async () => ({ ok: false, local: true, reason: "desktop-only", error: "Local speech input needs the Windows app." }),
+    audioStatus: async () => ({ ok: false, error: "Audio engines need the Windows app." }),
+    speakerEnroll: async () => ({ ok: false, error: "A voice profile needs the Windows app." }),
+    speakerVerify: async () => ({ ok: false, enrolled: false, decision: "skipped" as const, score: null }),
+    speakerDelete: async () => ({ ok: false }),
+    audioAnalyze: async () => ({ ok: false, error: "Audio analysis needs the Windows app." }),
     voices: async () => ({ ok: false, reason: "desktop-only", voices: [] }),
     systemVoices: async () => ({ ok: false, voices: [] }),
     desktopAction: async () => ({ ok: false, error: "The preview cannot open apps on your PC." }),
