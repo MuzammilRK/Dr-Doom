@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { gzipSync } = require("node:zlib");
+const { randomBytes } = require("node:crypto");
 const { checkKwsModelDir, checkOcrFile } = require("../scripts/prepare-assets.cjs");
 
 test("wake-word asset validation rejects incomplete folders", () => {
@@ -28,7 +29,7 @@ test("OCR data validation checks gzip integrity, not only file presence", () => 
   const file = path.join(dir, "eng.traineddata.gz");
   try {
     assert.equal(checkOcrFile(file), false);
-    fs.writeFileSync(file, gzipSync(Buffer.alloc(1_100_000, 65)));
+    fs.writeFileSync(file, gzipSync(randomBytes(1_100_000)));
     assert.equal(checkOcrFile(file), true);
     fs.writeFileSync(file, Buffer.from([0x1f, 0x8b, 0x00, 0x01]));
     assert.equal(checkOcrFile(file), false);
