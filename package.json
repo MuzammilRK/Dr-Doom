@@ -13,7 +13,9 @@
     "test": "node --test tests/",
     "start": "electron .",
     "prepack:win": "node scripts/prepack.cjs",
-    "pack": "npm run build && node scripts/prepack.cjs && electron-builder --win"
+    "pack": "npm run setup:assets && npm run build && node scripts/prepack.cjs && electron-builder --win",
+    "setup:assets": "node scripts/prepare-assets.cjs",
+    "check:assets": "node scripts/prepare-assets.cjs --check"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.4.0",
