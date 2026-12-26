@@ -1,0 +1,71 @@
+name: Windows installer build
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "electron/**"
+      - "scripts/**"
+      - "shared/**"
+      - "tests/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/windows-installer.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-installer:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Python for Victor keyword token preparation
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache local AI model assets
+        uses: actions/cache@v4
+        with:
+          path: |
+            electron/models
+            node_modules/.cache/drdoom-kws
+          key: ${{ runner.os }}-drdoom-local-models-v2-${{ hashFiles('scripts/prepare-kws-model.cjs', 'scripts/prepare-whisper-model.cjs', 'scripts/kws-keywords.py') }}
+
+      - name: Install model build dependency
+        run: python -m pip install --upgrade pip sentencepiece
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Prepare local Whisper model
+        run: npm run prepare:whisper
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build Windows installer and verify packaged models
+        run: npm run pack
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: dr-doom-windows-installer
+          path: |
+            release/*.exe
+            release/win-unpacked/resources/models/whisper-small/*.onnx
+            release/win-unpacked/resources/models/whisper-small/*.txt
+            release/win-unpacked/resources/models/kws/**
+          if-no-files-found: error
+          retention-days: 14
