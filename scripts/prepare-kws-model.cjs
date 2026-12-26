@@ -79,6 +79,7 @@ function download(url, destination, redirects = 0) {
           reject(new Error("Downloaded archive is unexpectedly small (" + received + " bytes)."));
         } else {
           try {
+            fs.rmSync(destination, { force: true });
             fs.renameSync(partial, destination);
             resolve({ bytes: received });
           } catch (err) { reject(err); }
@@ -87,7 +88,10 @@ function download(url, destination, redirects = 0) {
       response.pipe(output);
     });
     request.on("timeout", () => request.destroy(new Error("Timed out downloading the wake-word model.")));
-    request.on("error", reject);
+    request.on("error", (err) => {
+      try { fs.rmSync(destination + ".partial", { force: true }); } catch { /* ignore */ }
+      reject(err);
+    });
   });
 }
 
