@@ -115,7 +115,7 @@ class VictorWakeService : Service() {
                     ensureSpotter()
                     startAudio()
                 } catch (err: Exception) {
-                    fail("Wake-word model could not start: \${err.message ?: "model initialisation failed"}.")
+                    fail("Wake-word model could not start: ${err.message ?: "model initialisation failed"}.")
                 }
             }
         }
@@ -129,17 +129,17 @@ class VictorWakeService : Service() {
             featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
             modelConfig = OnlineModelConfig(
                 transducer = OnlineTransducerModelConfig(
-                    encoder = "\$dir/\$MODEL_ENCODER",
-                    decoder = "\$dir/\$MODEL_DECODER",
-                    joiner = "\$dir/\$MODEL_JOINER",
+                    encoder = "$dir/$MODEL_ENCODER",
+                    decoder = "$dir/$MODEL_DECODER",
+                    joiner = "$dir/$MODEL_JOINER",
                 ),
-                tokens = "\$dir/tokens.txt",
+                tokens = "$dir/tokens.txt",
                 numThreads = 2,
                 debug = false,
                 provider = "cpu",
                 modelType = "zipformer2",
             ),
-            keywordsFile = "\$dir/keywords-victor.txt",
+            keywordsFile = "$dir/keywords-victor.txt",
             keywordsScore = 1.6f,
             keywordsThreshold = 0.201f,
             maxActivePaths = 4,
@@ -223,7 +223,7 @@ class VictorWakeService : Service() {
                 }
             } catch (err: Exception) {
                 if (enabled && !pausedForConversation) {
-                    fail("Microphone listening stopped: \${err.message ?: "audio input failed"}.")
+                    fail("Microphone listening stopped: ${err.message ?: "audio input failed"}.")
                 }
             } finally {
                 running.set(false)
