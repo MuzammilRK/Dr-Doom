@@ -146,6 +146,21 @@ class AppState(app: Context) {
         permissions = router.permissionState()
     }
 
+    fun refreshBackgroundSettings() {
+        alwaysListening = store.alwaysListenEnabled()
+        keepPcConnection = store.keepPcConnection()
+        paired = store.isPaired()
+        if (client.isConnected()) {
+            connection = DeviceGatewayClient.State.CONNECTED
+            statusLine = "Connected · encrypted"
+            serverName = store.serverName() ?: serverName
+            serverHost = store.host() ?: serverHost
+        } else if (!paired) {
+            connection = DeviceGatewayClient.State.DISCONNECTED
+            statusLine = "Not paired"
+        }
+    }
+
     fun refreshNotices() {
         notices = NotificationStore.list(context)
         noticeAccess = NotificationStore.accessEnabled(context)
@@ -535,6 +550,9 @@ class AppState(app: Context) {
 
     private fun reply(text: String) {
         chat.add(ChatLine(false, text))
+        if (alwaysListening && store.alwaysListenEnabled() && voiceReplies) {
+            VictorWakeService.pauseForConversation(context)
+        }
         voice.speak(text)
     }
 
