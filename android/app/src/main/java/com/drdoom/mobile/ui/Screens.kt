@@ -1017,7 +1017,7 @@ private fun SettingsScreen(
                         color = DoomMuted,
                     )
                 }
-                Switch(checked = state.keepPcConnection, onCheckedChange = { state.setKeepPcConnection(it) })
+                Switch(checked = state.keepPcConnection, onCheckedChange = { state.updateKeepPcConnection(it) })
             }
             Text("A persistent notification provides a Stop connection action. Android may still stop background work if the app is force-stopped or the device restricts it.", fontSize = 11.sp, color = DoomMuted)
         }
