@@ -467,7 +467,7 @@ class AppState(app: Context) {
             .put("targetDeviceId", target)
             .put("capability", capability)
             .put("parameters", parameters)
-            .put("riskLevel", if (capability == "pc.keyboard.shortcut") "sensitive" else "routine")
+            .put("riskLevel", if (capability == "pc.keyboard.shortcut" || capability == "pc.url.open") "sensitive" else "routine")
             .put("requiredPermissions", JSONArray())
             .put("approvalId", JSONObject.NULL)
             .put("expiresAt", now.plusSeconds(95).toString())
