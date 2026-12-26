@@ -96,7 +96,7 @@ class VoiceController(private val context: Context) {
                 onState?.invoke(VoiceState.LISTENING, "Listening…")
                 recognizer?.startListening(intent)
             } catch (err: Exception) {
-                onState?.invoke(VoiceState.UNAVAILABLE, "Speech input failed: \${err.message}")
+                onState?.invoke(VoiceState.UNAVAILABLE, "Speech input failed: ${err.message}")
                 completeTurn()
             }
         }
@@ -166,7 +166,7 @@ class VoiceController(private val context: Context) {
         val text = pendingSpeech
         pendingSpeech = ""
         try {
-            val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "victor-\${System.currentTimeMillis()}")
+            val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "victor-${System.currentTimeMillis()}")
             if (result == TextToSpeech.ERROR) completeTurn()
         } catch (_: Exception) {
             completeTurn()
