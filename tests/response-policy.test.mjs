@@ -137,7 +137,8 @@ test("a missing model gives one clear message and a repair hint", () => {
   assert.ok(res.tried.length > 0);
   assert.match(res.error, /wake-word model folder is missing/);
   const hint = wakeModels.repairHint(res);
-  assert.match(hint, /app\.asar\.unpacked|electron\/models\/kws/);
+  assert.match(hint, /resources\/models\/kws/);
+  assert.match(hint, /npm run pack/);
   fs.rmSync(empty, { recursive: true, force: true });
 });
 
