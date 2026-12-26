@@ -108,6 +108,7 @@ class VictorWakeService : Service() {
                     return START_NOT_STICKY
                 }
                 enabled = true
+                pausedForConversation = false
                 store.setAlwaysListenEnabled(true)
                 startAsForeground()
                 try {
