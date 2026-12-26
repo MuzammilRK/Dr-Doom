@@ -1,12 +1,20 @@
 {
   "version": 2,
   "name": "drdoom-victor-capabilities",
-  "riskLevels": ["routine", "sensitive", "high", "blocked"],
+  "riskLevels": [
+    "routine",
+    "sensitive",
+    "high",
+    "blocked"
+  ],
   "capabilities": [
     {
       "id": "device.status",
       "title": "Device status",
-      "platforms": ["windows", "android"],
+      "platforms": [
+        "windows",
+        "android"
+      ],
       "risk": "routine",
       "permissions": [],
       "parameters": []
@@ -14,15 +22,22 @@
     {
       "id": "app.open",
       "title": "Open application",
-      "platforms": ["windows", "android"],
+      "platforms": [
+        "windows",
+        "android"
+      ],
       "risk": "routine",
       "permissions": [],
-      "parameters": ["app"]
+      "parameters": [
+        "app"
+      ]
     },
     {
       "id": "app.list",
       "title": "List installed applications",
-      "platforms": ["android"],
+      "platforms": [
+        "android"
+      ],
       "risk": "routine",
       "permissions": [],
       "parameters": []
@@ -30,39 +45,62 @@
     {
       "id": "contact.find",
       "title": "Find a contact",
-      "platforms": ["android"],
+      "platforms": [
+        "android"
+      ],
       "risk": "sensitive",
-      "permissions": ["READ_CONTACTS"],
-      "parameters": ["name"]
+      "permissions": [
+        "READ_CONTACTS"
+      ],
+      "parameters": [
+        "name"
+      ]
     },
     {
       "id": "call.dial",
       "title": "Start a phone call",
-      "platforms": ["android"],
+      "platforms": [
+        "android"
+      ],
       "risk": "high",
-      "permissions": ["CALL_PHONE"],
-      "parameters": ["contact"]
+      "permissions": [
+        "CALL_PHONE"
+      ],
+      "parameters": [
+        "contact"
+      ]
     },
     {
       "id": "file.search",
       "title": "Search files",
-      "platforms": ["windows", "android"],
+      "platforms": [
+        "windows",
+        "android"
+      ],
       "risk": "sensitive",
       "permissions": [],
-      "parameters": ["query"]
+      "parameters": [
+        "query"
+      ]
     },
     {
       "id": "file.read",
       "title": "Read a text file",
-      "platforms": ["android"],
+      "platforms": [
+        "android"
+      ],
       "risk": "sensitive",
       "permissions": [],
-      "parameters": ["name"]
+      "parameters": [
+        "name"
+      ]
     },
     {
       "id": "notification.list",
       "title": "Read recent notifications",
-      "platforms": ["android"],
+      "platforms": [
+        "android"
+      ],
       "risk": "sensitive",
       "permissions": [],
       "parameters": []
@@ -70,18 +108,65 @@
     {
       "id": "notification.post",
       "title": "Show a notification",
-      "platforms": ["android"],
+      "platforms": [
+        "android"
+      ],
       "risk": "routine",
-      "permissions": ["POST_NOTIFICATIONS"],
-      "parameters": ["title", "text"]
+      "permissions": [
+        "POST_NOTIFICATIONS"
+      ],
+      "parameters": [
+        "title",
+        "text"
+      ]
     },
     {
       "id": "chat.ask",
       "title": "Ask Victor on the PC",
-      "platforms": ["windows"],
+      "platforms": [
+        "windows"
+      ],
       "risk": "routine",
       "permissions": [],
-      "parameters": ["text"]
+      "parameters": [
+        "text"
+      ]
+    },
+    {
+      "id": "pc.url.open",
+      "title": "Open website on Windows PC",
+      "platforms": [
+        "windows"
+      ],
+      "risk": "sensitive",
+      "permissions": [],
+      "parameters": [
+        "url"
+      ]
+    },
+    {
+      "id": "pc.media.control",
+      "title": "Control Windows media playback",
+      "platforms": [
+        "windows"
+      ],
+      "risk": "routine",
+      "permissions": [],
+      "parameters": [
+        "action"
+      ]
+    },
+    {
+      "id": "pc.keyboard.shortcut",
+      "title": "Send an approved Windows shortcut",
+      "platforms": [
+        "windows"
+      ],
+      "risk": "sensitive",
+      "permissions": [],
+      "parameters": [
+        "action"
+      ]
     }
   ]
 }
