@@ -241,6 +241,12 @@ test("contracts: capabilities are well formed and match the Android asset copy",
   assert.equal(contracts.supports("chat.ask", "android"), false);
   assert.equal(contracts.supports("notification.post", "android"), true);
   assert.equal(contracts.supports("notification.post", "windows"), false);
+  // Phone-to-PC remote controls are Windows-only; sensitive controls require PC approval.
+  assert.equal(contracts.supports("pc.url.open", "windows"), true);
+  assert.equal(contracts.supports("pc.url.open", "android"), false);
+  assert.equal(contracts.supports("pc.media.control", "windows"), true);
+  assert.equal(contracts.supports("pc.keyboard.shortcut", "windows"), true);
+  assert.equal(contracts.get("pc.keyboard.shortcut").risk, contracts.RISK.SENSITIVE);
   assert.ok(fs.existsSync(path.join(root, "shared", "schemas", "task.schema.json")));
   assert.ok(fs.existsSync(path.join(root, "shared", "schemas", "device.schema.json")));
   assert.ok(fs.existsSync(path.join(root, "shared", "schemas", "approval.schema.json")));
@@ -639,4 +645,33 @@ test("windows app wires the gateway into devices IPC and the conversation route"
   const server = fs.readFileSync(path.join(root, "electron", "server.cjs"), "utf8");
   assert.match(server, /server\.listen\(port, "127\.0\.0\.1"\)/, "the local API must stay on loopback");
   assert.doesNotMatch(server, /0\.0\.0\.0/);
+});
+
+
+test("local executor: phone-to-PC controls validate URLs and use fixed action allow-lists", async () => {
+  const opened = [];
+  const exec = createLocalExecutor({
+    apps: { async resolve() { return { ok: false }; }, async launch() { return { ok: false }; } },
+    brain: { async reply() { return { reply: "" }; } },
+    files: { async search() { return { ok: true, files: [] }; } },
+    store: fakeStore(),
+    userId: "u1",
+    shell: { async openExternal(url) { opened.push(url); } },
+  });
+
+  const open = await exec({ capability: "pc.url.open", parameters: { url: "https://example.com/docs" } });
+  assert.equal(open.status, "done");
+  assert.deepEqual(opened, ["https://example.com/docs"]);
+
+  const rejectScheme = await exec({ capability: "pc.url.open", parameters: { url: "file:///C:/Windows/win.ini" } });
+  assert.equal(rejectScheme.status, "failed");
+
+  const rejectCredentials = await exec({ capability: "pc.url.open", parameters: { url: "https://user:pass@example.com/" } });
+  assert.equal(rejectCredentials.status, "failed");
+
+  const rejectAction = await exec({ capability: "pc.media.control", parameters: { action: "run-shell" } });
+  assert.equal(rejectAction.status, "failed");
+
+  const rejectShortcut = await exec({ capability: "pc.keyboard.shortcut", parameters: { action: "run-powershell" } });
+  assert.equal(rejectShortcut.status, "failed");
 });

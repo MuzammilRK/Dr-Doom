@@ -780,7 +780,15 @@ test("Intent routing, planner, security and controlling sources are wired", () =
   // Controlling folder sources are listed with honest states.
   const list = integrations.list();
   assert.equal(list.controlSources.length, 9);
-  assert.ok(list.controlSources.every((s) => s.installed), "controlling archives are unpacked under vendor/controlling");
+  // Source archives are intentionally excluded from Git. The registry must
+  // report the real checkout state rather than pretending every vendor archive
+  // is installed in a clean CI checkout.
+  for (const source of list.controlSources) {
+    const folder = path.join(root, source.folder);
+    let expectedInstalled = false;
+    try { expectedInstalled = fs.existsSync(folder) && fs.readdirSync(folder).length > 0; } catch { expectedInstalled = false; }
+    assert.equal(source.installed, expectedInstalled, source.id + " reports the real vendor folder state");
+  }
   assert.ok(list.controlSources.every((s) => s.role.length > 5 && s.usedBy.length > 5));
   assert.equal(list.controlSources.find((s) => s.id === "ctl-ollama").mode, "active");
   assert.ok(list.controlSources.filter((s) => s.id !== "ctl-ollama").every((s) => s.mode === "reference"));

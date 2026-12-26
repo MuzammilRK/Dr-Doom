@@ -18,6 +18,14 @@ import java.util.concurrent.TimeUnit
  * key). After the handshake every frame is an AES-256-GCM envelope.
  */
 class DeviceGatewayClient(context: Context, private val store: PairingStore) {
+    companion object {
+        @Volatile private var sharedClient: DeviceGatewayClient? = null
+
+        fun shared(context: Context, store: PairingStore): DeviceGatewayClient =
+            sharedClient ?: synchronized(this) {
+                sharedClient ?: DeviceGatewayClient(context.applicationContext, store).also { sharedClient = it }
+            }
+    }
     enum class State { DISCONNECTED, CONNECTING, CONNECTED, ERROR }
 
     private val http = OkHttpClient.Builder()
@@ -36,6 +44,7 @@ class DeviceGatewayClient(context: Context, private val store: PairingStore) {
     @Volatile private var socket: WebSocket? = null
     @Volatile private var sessionKey: ByteArray? = null
     @Volatile private var secure = false
+    @Volatile private var connectingNow = false
     private var ephemeral: java.security.KeyPair? = null
     private var clientNonce = ""
     private var attempt = ""
@@ -44,6 +53,8 @@ class DeviceGatewayClient(context: Context, private val store: PairingStore) {
     private var pairPort = 47822
 
     private fun postState(state: State, detail: String) {
+        connectingNow = state == State.CONNECTING
+        if (state != State.CONNECTED) secure = false
         main.post { onState?.invoke(state, detail) }
     }
 
@@ -56,7 +67,12 @@ class DeviceGatewayClient(context: Context, private val store: PairingStore) {
         open("ws://$pairHost:$pairPort/gateway", "Pairing…")
     }
 
+    fun isConnected(): Boolean = secure && socket != null
+
+    fun isConnecting(): Boolean = connectingNow
+
     fun connect() {
+        if (isConnected() || isConnecting()) return
         val host = store.host()
         val port = store.port()
         if (!store.isPaired() || host.isNullOrBlank()) {
@@ -83,6 +99,7 @@ class DeviceGatewayClient(context: Context, private val store: PairingStore) {
         }
         socket = null
         secure = false
+        connectingNow = false
         sessionKey = null
     }
 
@@ -216,6 +233,7 @@ class DeviceGatewayClient(context: Context, private val store: PairingStore) {
         )
         sessionKey = key
         secure = true
+        connectingNow = false
         postState(State.CONNECTED, "Connected")
         sendDeviceUpdate(webSocket)
     }

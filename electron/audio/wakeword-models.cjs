@@ -37,7 +37,7 @@ function candidateRoots(options = {}) {
   const el = options.electron || electronApp();
   const isPackaged = options.isPackaged ?? (el ? !!el.app.isPackaged : false);
   const appPath = options.appPath || (el ? el.app.getAppPath() : path.resolve(__dirname, "..", ".."));
-  const resourcesPath = options.resourcesPath || (el && el.process ? el.process.resourcesPath : "");
+  const resourcesPath = options.resourcesPath || (typeof process !== "undefined" && process.resourcesPath ? process.resourcesPath : "");
   const here = options.dirname || __dirname;
   const out = [];
 
@@ -216,7 +216,7 @@ function resolve(options = {}) {
 function repairHint(result) {
   if (!result || result.ok) return "";
   if (result.reason === "model-missing") {
-    return "Restore electron/models/kws/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01, then restart Dr Doom. In an installed app the files must be in resources/app.asar.unpacked/electron/models/kws.";
+    return "The wake-word model was not packaged. Rebuild Dr Doom with `npm run pack` so the official model is prepared and copied to resources/models/kws, then reinstall the new build. Do not copy model files into app.asar.";
   }
   return `Replace the unusable files in ${result.dir}: ${(result.missing || []).join(", ")}.`;
 }

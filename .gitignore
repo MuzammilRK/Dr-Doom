@@ -28,6 +28,9 @@ user ai agents/
 new repos/
 vendor/
 
+# Generated Android wake-word model assets (prepared during APK builds)
+android/app/src/main/assets/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/
+
 # Android build output and local SDK path
 android/.gradle/
 android/build/

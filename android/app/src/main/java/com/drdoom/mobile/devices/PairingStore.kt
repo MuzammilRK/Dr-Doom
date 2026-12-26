@@ -45,6 +45,18 @@ class PairingStore(context: Context) {
     fun serverName(): String? = prefs.getString("serverName", null)
     fun isPaired(): Boolean = !serverKey().isNullOrBlank() && !host().isNullOrBlank()
 
+    fun alwaysListenEnabled(): Boolean = prefs.getBoolean("alwaysListenEnabled", false)
+    fun setAlwaysListenEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("alwaysListenEnabled", enabled).apply()
+    }
+
+    // Once a phone is paired, keep the encrypted PC link alive by default.
+    // The user can turn this off in Devices or Settings.
+    fun keepPcConnection(): Boolean = prefs.getBoolean("keepPcConnection", true)
+    fun setKeepPcConnection(enabled: Boolean) {
+        prefs.edit().putBoolean("keepPcConnection", enabled).apply()
+    }
+
     fun savePairing(host: String, port: Int, serverKey: String, serverDeviceId: String, serverName: String) {
         prefs.edit()
             .putString("host", host)

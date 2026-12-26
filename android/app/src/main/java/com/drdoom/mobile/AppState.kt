@@ -10,6 +10,7 @@ import com.drdoom.mobile.automation.AppInfo
 import com.drdoom.mobile.automation.AppLauncher
 import com.drdoom.mobile.data.SyncStore
 import com.drdoom.mobile.devices.DeviceGatewayClient
+import com.drdoom.mobile.devices.DeviceConnectionService
 import com.drdoom.mobile.devices.DeviceProtocol
 import com.drdoom.mobile.devices.PairingStore
 import com.drdoom.mobile.devices.TaskRouter
@@ -17,6 +18,7 @@ import com.drdoom.mobile.files.FileHit
 import com.drdoom.mobile.notifications.NoticeItem
 import com.drdoom.mobile.notifications.NotificationStore
 import com.drdoom.mobile.voice.VoiceController
+import com.drdoom.mobile.voice.VictorWakeService
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -49,7 +51,7 @@ class AppState(app: Context) {
     val store = PairingStore(context)
     val router = TaskRouter(context)
     val launcher = AppLauncher(context)
-    val client = DeviceGatewayClient(context, store)
+    val client = DeviceGatewayClient.shared(context, store)
     val voice = VoiceController(context)
     val syncStore = SyncStore(context)
     val identity = store.ensureIdentity()
@@ -76,6 +78,8 @@ class AppState(app: Context) {
     var voiceMessage by mutableStateOf("")
     var voiceReplies by mutableStateOf(true)
     var deviceMessage by mutableStateOf("")
+    var alwaysListening by mutableStateOf(store.alwaysListenEnabled())
+    var keepPcConnection by mutableStateOf(store.keepPcConnection())
     private val chatWaiters = mutableMapOf<String, String>()
     private val reconnectHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var reconnectRunnable: Runnable? = null
@@ -87,6 +91,8 @@ class AppState(app: Context) {
             statusLine = detail
             if (state == DeviceGatewayClient.State.CONNECTED) {
                 lastError = ""
+                paired = store.isPaired()
+                if (store.keepPcConnection()) DeviceConnectionService.start(context)
                 reconnectRunnable?.let { reconnectHandler.removeCallbacks(it) }
                 reconnectRunnable = null
                 refreshPermissions()
@@ -111,10 +117,25 @@ class AppState(app: Context) {
             voiceState = state
             voiceMessage = message
         }
+        voice.onTurnComplete = {
+            if (alwaysListening && store.alwaysListenEnabled()) {
+                reconnectHandler.postDelayed({
+                    if (alwaysListening && store.alwaysListenEnabled()) {
+                        VictorWakeService.resumeAfterConversation(context)
+                    }
+                }, 900L)
+            }
+        }
         loadTasks()
         refreshPermissions()
         refreshNotices()
-        if (store.isPaired()) client.connect()
+        if (store.isPaired()) {
+            if (store.keepPcConnection()) DeviceConnectionService.start(context) else client.connect()
+        }
+        if (store.alwaysListenEnabled()) {
+            alwaysListening = true
+            VictorWakeService.enable(context)
+        }
     }
 
     fun refreshApps() {
@@ -123,6 +144,21 @@ class AppState(app: Context) {
 
     fun refreshPermissions() {
         permissions = router.permissionState()
+    }
+
+    fun refreshBackgroundSettings() {
+        alwaysListening = store.alwaysListenEnabled()
+        keepPcConnection = store.keepPcConnection()
+        paired = store.isPaired()
+        if (client.isConnected()) {
+            connection = DeviceGatewayClient.State.CONNECTED
+            statusLine = "Connected · encrypted"
+            serverName = store.serverName() ?: serverName
+            serverHost = store.host() ?: serverHost
+        } else if (!paired) {
+            connection = DeviceGatewayClient.State.DISCONNECTED
+            statusLine = "Not paired"
+        }
     }
 
     fun refreshNotices() {
@@ -166,14 +202,74 @@ class AppState(app: Context) {
     fun reconnect() {
         lastError = ""
         paired = store.isPaired()
-        client.connect()
+        if (store.keepPcConnection()) DeviceConnectionService.start(context) else client.connect()
     }
 
     fun disconnect() {
+        store.setKeepPcConnection(false)
+        keepPcConnection = false
+        DeviceConnectionService.stop(context)
         client.disconnect()
     }
 
+    fun updateKeepPcConnection(enabled: Boolean) {
+        keepPcConnection = enabled
+        store.setKeepPcConnection(enabled)
+        if (!enabled) {
+            DeviceConnectionService.stop(context)
+        } else if (store.isPaired()) {
+            DeviceConnectionService.start(context)
+        } else {
+            deviceMessage = "Pair a Windows PC first."
+        }
+    }
+
+    fun setAlwaysListening(enabled: Boolean): Boolean {
+        if (enabled) {
+            if (androidx.core.content.ContextCompat.checkSelfPermission(
+                    context, android.Manifest.permission.RECORD_AUDIO,
+                ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                voiceMessage = "Grant microphone permission before enabling Always listen."
+                return false
+            }
+            store.setAlwaysListenEnabled(true)
+            alwaysListening = true
+            try {
+                VictorWakeService.enable(context)
+                voiceMessage = "Victor's local wake-word listener is starting."
+                return true
+            } catch (err: Exception) {
+                store.setAlwaysListenEnabled(false)
+                alwaysListening = false
+                voiceMessage = "Could not start wake-word listening: ${err.message ?: "service start failed"}"
+                return false
+            }
+        }
+        store.setAlwaysListenEnabled(false)
+        alwaysListening = false
+        VictorWakeService.disable(context)
+        voiceMessage = "Always listen is off. The microphone will be released."
+        return true
+    }
+
+    fun onWakeWordDetected(keyword: String) {
+        if (!alwaysListening || !store.alwaysListenEnabled()) return
+        voiceMessage = "Victor heard you. Listening for your command…"
+        startVoice()
+    }
+
+    fun onWakeWordError(message: String) {
+        alwaysListening = false
+        store.setAlwaysListenEnabled(false)
+        voiceMessage = message
+        lastError = message
+    }
+
     fun forgetPc() {
+        store.setKeepPcConnection(false)
+        keepPcConnection = false
+        DeviceConnectionService.stop(context)
         client.disconnect()
         store.forgetServer()
         paired = false
@@ -189,6 +285,7 @@ class AppState(app: Context) {
 
     // Voice input and speech output. The microphone is active only during Speak.
     fun startVoice() {
+        if (alwaysListening) VictorWakeService.pauseForConversation(context)
         voice.setVoiceReplies(voiceReplies)
         voice.startListening()
     }
@@ -259,16 +356,23 @@ class AppState(app: Context) {
 
     // Sending a task from the phone to the paired PC.
     fun sendToPc(capability: String, value: String): String {
+        val clean = value.trim()
         val parameters = when (capability) {
-            "app.open" -> JSONObject().put("app", value.trim())
-            "file.search" -> JSONObject().put("query", value.trim())
-            "chat.ask" -> JSONObject().put("text", value.trim())
+            "app.open" -> JSONObject().put("app", clean)
+            "file.search" -> JSONObject().put("query", clean)
+            "chat.ask" -> JSONObject().put("text", clean)
+            "pc.url.open" -> JSONObject().put("url", clean)
+            "pc.media.control" -> JSONObject().put("action", clean)
+            "pc.keyboard.shortcut" -> JSONObject().put("action", clean)
             else -> JSONObject()
         }
         val title = when (capability) {
-            "app.open" -> "Open ${value.trim()} on PC"
-            "file.search" -> "Find ${value.trim()} on PC"
-            "chat.ask" -> "Ask PC: ${value.trim().take(40)}"
+            "app.open" -> "Open $clean on PC"
+            "file.search" -> "Find $clean on PC"
+            "chat.ask" -> "Ask PC: ${clean.take(40)}"
+            "pc.url.open" -> "Open website on PC"
+            "pc.media.control" -> "PC media: $clean"
+            "pc.keyboard.shortcut" -> "PC keyboard shortcut: $clean"
             else -> "Check PC status"
         }
         val message = sendTaskToPc(capability, parameters, title)
@@ -378,7 +482,7 @@ class AppState(app: Context) {
             .put("targetDeviceId", target)
             .put("capability", capability)
             .put("parameters", parameters)
-            .put("riskLevel", "routine")
+            .put("riskLevel", if (capability == "pc.keyboard.shortcut" || capability == "pc.url.open") "sensitive" else "routine")
             .put("requiredPermissions", JSONArray())
             .put("approvalId", JSONObject.NULL)
             .put("expiresAt", now.plusSeconds(95).toString())
@@ -446,6 +550,9 @@ class AppState(app: Context) {
 
     private fun reply(text: String) {
         chat.add(ChatLine(false, text))
+        if (alwaysListening && store.alwaysListenEnabled() && voiceReplies) {
+            VictorWakeService.pauseForConversation(context)
+        }
         voice.speak(text)
     }
 
@@ -462,6 +569,43 @@ class AppState(app: Context) {
         if (pcOpen != null) {
             val app = cleanName(pcOpen.groupValues[1])
             reply(sendTaskToPc("app.open", JSONObject().put("app", app), "Open $app on PC"))
+            return
+        }
+        val pcUrl = Regex(
+            "^(?:victor[,\\s]*)?(?:please\\s+)?(?:open|visit)\\s+(https?://\\S+)\\s+(?:on|in)\\s+(?:my\\s+)?(?:pc|computer|desktop|laptop)[.!?]*$",
+            RegexOption.IGNORE_CASE,
+        ).find(t)
+        if (pcUrl != null) {
+            val url = pcUrl.groupValues[1].trim().trimEnd('.', ',', '!')
+            reply(sendTaskToPc("pc.url.open", JSONObject().put("url", url), "Open website on PC"))
+            return
+        }
+        val pcMedia = Regex(
+            "^(?:victor[,\\s]*)?(?:please\\s+)?(play|pause|next track|previous track|mute|volume up|volume down)(?:\\s+(?:music|media|the audio))?\\s+(?:on|in)\\s+(?:my\\s+)?(?:pc|computer|desktop|laptop)[.!?]*$",
+            RegexOption.IGNORE_CASE,
+        ).find(t)
+        if (pcMedia != null) {
+            val raw = pcMedia.groupValues[1].lowercase()
+            val action = if (raw == "play" || raw == "pause") "play-pause" else raw.replace(' ', '-')
+            reply(sendTaskToPc("pc.media.control", JSONObject().put("action", action), "PC media: $action"))
+            return
+        }
+        val pcShortcut = Regex(
+            "^(?:victor[,\\s]*)?(?:please\\s+)?(?:press|send|run)\\s+(copy|paste|select all|undo|save|enter|escape|alt tab)\\s+(?:on|in)\\s+(?:my\\s+)?(?:pc|computer|desktop|laptop)[.!?]*$",
+            RegexOption.IGNORE_CASE,
+        ).find(t)
+        if (pcShortcut != null) {
+            val action = pcShortcut.groupValues[1].lowercase().replace(' ', '-')
+            reply(sendTaskToPc("pc.keyboard.shortcut", JSONObject().put("action", action), "PC keyboard shortcut: $action"))
+            return
+        }
+        val pcFind = Regex(
+            "^(?:victor[,\\s]*)?(?:please\\s+)?(?:find|search(?:\\s+for)?)\\s+(.+?)\\s+on\\s+(?:my\\s+)?(?:pc|computer|desktop|laptop)[.!?]*$",
+            RegexOption.IGNORE_CASE,
+        ).find(t)
+        if (pcFind != null) {
+            val query = pcFind.groupValues[1].trim()
+            reply(sendTaskToPc("file.search", JSONObject().put("query", query), "Find $query on PC"))
             return
         }
         val askPc = Regex(
