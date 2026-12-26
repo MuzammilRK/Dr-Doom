@@ -71,7 +71,7 @@ function resolveModelDir(options = {}) {
   // Backward compatibility for development builds and older installers
   // that unpacked electron/models alongside app.asar.
   const dirname = options.dirname || __dirname;
-  const unpacked = dirname.replace(/app\\.asar([\\\\/])/, "app.asar.unpacked$1");
+  const unpacked = dirname.replace("app.asar" + path.sep, "app.asar.unpacked" + path.sep);
   if (unpacked !== dirname) {
     const legacy = path.join(unpacked, "models", MODEL_ID);
     if (fs.existsSync(legacy)) return legacy;
@@ -165,9 +165,6 @@ function ensureRecognizer(lang) {
 function status() {
   const missing = missingFiles();
   if (missing.length) {
-    const what = missing.includes("sherpa-onnx-node")
-      ? "the sherpa-onnx engine"
-      : `the local speech model (${missing.length} file${missing.length > 1 ? "s" : ""})`;
     return {
       ok: false,
       engine: ENGINE,
