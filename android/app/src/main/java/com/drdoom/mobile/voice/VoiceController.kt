@@ -105,11 +105,14 @@ class VoiceController(private val context: Context) {
     fun stopListening() {
         main.post {
             try {
-                recognizer?.stopListening()
+                recognizer?.cancel()
+                recognizer?.destroy()
             } catch (_: Exception) {
-                completeTurn()
+                /* recognizer may already be closed */
             }
+            recognizer = null
             onState?.invoke(VoiceState.IDLE, "")
+            completeTurn()
         }
     }
 
