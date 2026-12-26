@@ -198,6 +198,7 @@ class VictorWakeService : Service() {
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
             val pcm = ShortArray(SAMPLE_RATE / 10)
             var lastHitAt = 0L
+            var detectedKeyword = ""
             try {
                 while (running.get() && enabled && !pausedForConversation) {
                     val count = recorder.read(pcm, 0, pcm.size)
@@ -216,8 +217,9 @@ class VictorWakeService : Service() {
                         if (keyword.isNotEmpty() && now - lastHitAt > 1800L) {
                             lastHitAt = now
                             engine.reset(stream)
-                            onWakeDetected(keyword)
-                            return@Thread
+                            detectedKeyword = keyword
+                            running.set(false)
+                            break
                         }
                     }
                 }
@@ -232,6 +234,11 @@ class VictorWakeService : Service() {
                 if (audioRecord === recorder) audioRecord = null
                 try { stream.release() } catch (_: Exception) { }
                 if (audioThread === Thread.currentThread()) audioThread = null
+            }
+            // Notify only after AudioRecord and the sherpa stream have been
+            // released, so SpeechRecognizer cannot race the wake microphone.
+            if (detectedKeyword.isNotEmpty() && enabled && !isDestroyed) {
+                onWakeDetected(detectedKeyword)
             }
         }, "VictorWakeWord")
         audioThread = thread
