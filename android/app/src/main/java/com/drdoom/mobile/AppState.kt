@@ -212,7 +212,7 @@ class AppState(app: Context) {
         client.disconnect()
     }
 
-    fun setKeepPcConnection(enabled: Boolean) {
+    fun updateKeepPcConnection(enabled: Boolean) {
         keepPcConnection = enabled
         store.setKeepPcConnection(enabled)
         if (!enabled) {
