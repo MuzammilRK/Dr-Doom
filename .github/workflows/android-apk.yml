@@ -38,6 +38,11 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Set up Gradle 9.4.1 (required by AGP 9.2.0)
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "9.4.1"
+
       - name: Set up Python for model keyword token generation
         uses: actions/setup-python@v5
         with:
@@ -46,7 +51,7 @@ jobs:
       - name: Install Android SDK
         uses: android-actions/setup-android@v4
         with:
-          packages: platform-tools
+          packages: platform-tools, platforms;android-36-ext1, build-tools;36.0.0
 
       - name: Install build dependencies
         run: |
