@@ -51,7 +51,7 @@ jobs:
       - name: Install Android SDK
         uses: android-actions/setup-android@v4
         with:
-          packages: platform-tools, platforms;android-36-ext1, build-tools;36.0.0
+          packages: 'platform-tools platforms;android-36-ext1 build-tools;36.0.0'
 
       - name: Install build dependencies
         run: |
