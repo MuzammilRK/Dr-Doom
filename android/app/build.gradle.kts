@@ -30,8 +30,8 @@ android {
         applicationId = "com.drdoom.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
     }
 
     signingConfigs {
@@ -77,7 +77,22 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
     implementation(libs.okhttp)
+    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.5")
     implementation("com.google.zxing:core:3.5.3")
     implementation(libs.kotlinx.coroutines.android)
     debugImplementation(libs.androidx.compose.ui.tooling)
+}
+
+
+// The wake-word model is a generated Android asset. Prepare it before any
+// variant merges assets, so the APK can never silently ship without Victor KWS.
+val drDoomRepoRoot = rootProject.projectDir.parentFile
+val prepareVictorWakeAssets = tasks.register<Exec>("prepareVictorWakeAssets") {
+    group = "dr doom"
+    description = "Download and prepare the local Victor wake-word model for Android."
+    workingDir(drDoomRepoRoot)
+    commandLine("node", File(drDoomRepoRoot, "scripts/prepare-android-kws-model.cjs").absolutePath)
+}
+tasks.named("preBuild").configure {
+    dependsOn(prepareVictorWakeAssets)
 }
