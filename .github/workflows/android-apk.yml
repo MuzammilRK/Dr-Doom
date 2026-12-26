@@ -1,0 +1,71 @@
+name: Android APK build
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "android/**"
+      - "shared/contracts/**"
+      - "scripts/prepare-*-kws-model.cjs"
+      - "scripts/kws-keywords.py"
+      - "scripts/build-android-apk.cjs"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/android-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Python for model keyword token generation
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip sentencepiece
+          npm ci
+
+      - name: Prepare official Victor wake-word model
+        run: npm run prepare:kws
+
+      - name: Run repository tests
+        run: npm test
+
+      - name: Build debug APK
+        run: npm run build:apk:debug
+
+      - name: Build release APK
+        run: npm run build:apk:release
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dr-doom-android-apks
+          path: android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 14
