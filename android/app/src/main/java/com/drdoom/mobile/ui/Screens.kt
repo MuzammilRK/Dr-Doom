@@ -766,7 +766,7 @@ private fun DevicesScreen(state: AppState) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("Devices", fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, color = DoomInk)
-        Text("Pair with your Windows PC. Messages are encrypted. Both devices must use the same Wi-Fi.", fontSize = 12.sp, color = DoomMuted)
+        Text("Pair with your Windows PC. Commands travel through the encrypted device link. Local pairing currently requires the same reachable network.", fontSize = 12.sp, color = DoomMuted)
 
         if (!state.paired) {
             DrCard {
@@ -831,6 +831,9 @@ private fun DevicesScreen(state: AppState) {
                 }
                 Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PcActionButton("Website", pcAction == "pc.url.open") { pcAction = "pc.url.open"; pcValue = "" }
+                    PcActionButton("Media", pcAction == "pc.media.control") { pcAction = "pc.media.control"; pcValue = "play-pause" }
+                    PcActionButton("Shortcut", pcAction == "pc.keyboard.shortcut") { pcAction = "pc.keyboard.shortcut"; pcValue = "copy" }
                     PcActionButton("PC status", pcAction == "device.status") { pcAction = "device.status"; pcValue = "" }
                 }
                 if (pcAction != "device.status") {
@@ -843,6 +846,9 @@ private fun DevicesScreen(state: AppState) {
                                 when (pcAction) {
                                     "app.open" -> "Application name on the PC"
                                     "file.search" -> "File name to find on the PC"
+                                    "pc.url.open" -> "Website URL (https://...)"
+                                    "pc.media.control" -> "play-pause, next-track, previous-track, mute, volume-up, volume-down"
+                                    "pc.keyboard.shortcut" -> "copy, paste, select-all, undo, save, enter, escape, alt-tab"
                                     else -> "Question for Victor on the PC"
                                 },
                             )
@@ -852,6 +858,9 @@ private fun DevicesScreen(state: AppState) {
                     )
                 }
                 Spacer(Modifier.height(8.dp))
+                if (pcAction == "pc.keyboard.shortcut") {
+                    Text("Keyboard shortcuts are sent only after you approve the request on the PC.", fontSize = 11.sp, color = DoomPurple)
+                }
                 Button(
                     onClick = { state.sendToPc(pcAction, pcValue) },
                     enabled = state.connection == DeviceGatewayClient.State.CONNECTED && (pcAction == "device.status" || pcValue.isNotBlank()),
