@@ -133,6 +133,21 @@ function findFile(root, filename, maxDepth = 5) {
   return "";
 }
 
+function findDir(root, dirname, maxDepth = 5) {
+  const pending = [{ dir: root, depth: 0 }];
+  while (pending.length) {
+    const current = pending.pop();
+    let entries;
+    try { entries = fs.readdirSync(current.dir, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      const full = path.join(current.dir, entry.name);
+      if (entry.isDirectory() && entry.name === dirname) return full;
+      if (entry.isDirectory() && current.depth < maxDepth) pending.push({ dir: full, depth: current.depth + 1 });
+    }
+  }
+  return "";
+}
+
 function findPythonWithSentencePiece() {
   const candidates = process.platform === "win32" ? [["py", ["-3"]], ["python", []]] : [["python3", []], ["python", []]];
   for (const item of candidates) {
@@ -211,6 +226,11 @@ async function main() {
     }
     generateKeywords(path.join(staged, "tokens.txt"), sourceFiles["bpe.model"], path.join(staged, "keywords-victor.txt"));
     fs.copyFileSync(sourceFiles["README.md"], path.join(staged, "README.md"));
+
+    // Keep upstream sample audio for offline keyword-spotter regression tests.
+    // These files are not included in the packaged EXE or APK runtime filters.
+    const testWavs = findDir(temp, "test_wavs");
+    if (testWavs) fs.cpSync(testWavs, path.join(staged, "test_wavs"), { recursive: true });
 
     for (const name of PREPARED) {
       const full = path.join(staged, name);
