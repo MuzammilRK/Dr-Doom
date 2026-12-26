@@ -14,11 +14,12 @@
     "start": "electron .",
     "prepare:kws": "node scripts/prepare-kws-model.cjs",
     "prepack:win": "node scripts/prepack.cjs",
-    "pack": "npm run build && npm run prepare:kws && node scripts/prepack.cjs && electron-builder --win && node scripts/verify-packaged-wake.cjs",
+    "pack": "npm run build && npm run prepare:kws && npm run prepare:whisper && node scripts/prepack.cjs && electron-builder --win && node scripts/verify-packaged-wake.cjs",
     "verify:packaged-wake": "node scripts/verify-packaged-wake.cjs",
     "prepare:android-kws": "node scripts/prepare-android-kws-model.cjs",
     "build:apk:debug": "node scripts/build-android-apk.cjs debug",
-    "build:apk:release": "node scripts/build-android-apk.cjs release"
+    "build:apk:release": "node scripts/build-android-apk.cjs release",
+    "prepare:whisper": "node scripts/prepare-whisper-model.cjs"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.4.0",
@@ -73,7 +74,8 @@
       "dist/**/*",
       "electron/**/*",
       "shared/**/*",
-      "package.json"
+      "package.json",
+      "!electron/models/**/*"
     ],
     "extraResources": [
       {
@@ -90,6 +92,15 @@
           "**/tokens.txt",
           "**/keywords-victor.txt",
           "**/README.md"
+        ]
+      },
+      {
+        "from": "electron/models/whisper-small",
+        "to": "models/whisper-small",
+        "filter": [
+          "small-encoder.int8.onnx",
+          "small-decoder.int8.onnx",
+          "small-tokens.txt"
         ]
       }
     ],
