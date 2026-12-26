@@ -11,6 +11,7 @@ on:
       - "scripts/build-android-apk.cjs"
       - "package.json"
       - "package-lock.json"
+      - "tests/**"
       - ".github/workflows/android-apk.yml"
   workflow_dispatch:
 
