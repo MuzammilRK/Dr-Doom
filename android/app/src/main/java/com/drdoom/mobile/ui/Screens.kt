@@ -118,6 +118,35 @@ fun VictorApp(state: AppState) {
         ActivityResultContracts.RequestPermission(),
     ) { granted -> if (granted) state.startVoice() }
 
+    val wakePermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        val microphoneGranted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.RECORD_AUDIO,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (microphoneGranted) {
+            state.setAlwaysListening(true)
+        } else {
+            state.onWakeWordError("Microphone permission is required for Always listen.")
+        }
+        state.refreshPermissions()
+    }
+
+    val requestAlwaysListen: (Boolean) -> Unit = { enabled ->
+        if (!enabled) {
+            state.setAlwaysListening(false)
+        } else {
+            val required = buildList {
+                add(Manifest.permission.RECORD_AUDIO)
+                if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            val missing = required.filter {
+                ContextCompat.checkSelfPermission(context, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+            if (missing.isEmpty()) state.setAlwaysListening(true) else wakePermission.launch(missing.toTypedArray())
+        }
+    }
+
     // Approval for sensitive and high-risk actions on this phone.
     state.pendingApproval?.let { pending ->
         AlertDialog(
@@ -191,6 +220,7 @@ fun VictorApp(state: AppState) {
                         else if (granted) state.startVoice()
                         else voicePermission.launch(Manifest.permission.RECORD_AUDIO)
                     },
+                    onAlwaysListenChange = requestAlwaysListen,
                 )
                 Tab.TASKS -> TasksScreen(state)
                 Tab.APPS -> AppsScreen(state)
@@ -213,6 +243,7 @@ fun VictorApp(state: AppState) {
                     onOpenNotificationSettings = {
                         context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                     },
+                    onAlwaysListenChange = requestAlwaysListen,
                 )
             }
         }
@@ -337,7 +368,11 @@ private fun SmallAction(title: String, sub: String, modifier: Modifier = Modifie
 }
 
 @Composable
-private fun VictorScreen(state: AppState, onSpeak: () -> Unit) {
+private fun VictorScreen(
+    state: AppState,
+    onSpeak: () -> Unit,
+    onAlwaysListenChange: (Boolean) -> Unit,
+) {
     var draft by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().padding(12.dp)) {
         if (state.chat.isEmpty()) {
@@ -369,7 +404,25 @@ private fun VictorScreen(state: AppState, onSpeak: () -> Unit) {
                 }
             }
         }
-        Text("Voice uses Android speech input and output. Background wake word arrives in Release 3.", fontSize = 11.sp, color = DoomMuted)
+        DrCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Always listen for Victor", fontWeight = FontWeight.Bold)
+                    Text(
+                        if (state.alwaysListening) "Local wake-word detection is active. Say “Victor” to start a command." else "Off. Turn this on to wake Victor without pressing Speak.",
+                        fontSize = 12.sp,
+                        color = DoomMuted,
+                    )
+                }
+                Switch(
+                    checked = state.alwaysListening,
+                    onCheckedChange = onAlwaysListenChange,
+                )
+            }
+            if (state.alwaysListening) {
+                Text("A persistent Android notification is shown while the microphone service is active. Use its Stop action to disable it.", fontSize = 11.sp, color = DoomPurple)
+            }
+        }
         if (state.voiceMessage.isNotBlank()) {
             Text(state.voiceMessage, fontSize = 12.sp, color = DoomOrangeDeep, modifier = Modifier.padding(vertical = 2.dp))
         }
@@ -855,6 +908,7 @@ private fun SettingsScreen(
     onGrant: (PermissionInfo) -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
+    onAlwaysListenChange: (Boolean) -> Unit,
 ) {
     var showSims by remember { mutableStateOf(false) }
     val sims = remember(showSims, state.permissions) { if (showSims) state.router.calls.sims() else emptyList() }
@@ -932,6 +986,36 @@ private fun SettingsScreen(
         DrCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
+                    Text("Always listen for Victor", fontWeight = FontWeight.Bold)
+                    Text(
+                        if (state.alwaysListening) "On-device wake-word service is active." else "Off. Enable it to wake Victor without opening the app.",
+                        fontSize = 12.sp,
+                        color = DoomMuted,
+                    )
+                }
+                Switch(checked = state.alwaysListening, onCheckedChange = onAlwaysListenChange)
+            }
+            Text("Android shows an ongoing notification with a Stop action while listening. Microphone permission is required.", fontSize = 11.sp, color = DoomMuted)
+        }
+
+        DrCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Keep Windows PC connected in background", fontWeight = FontWeight.Bold)
+                    Text(
+                        if (state.keepPcConnection) "The paired PC link stays active while you use other apps." else "The background PC connection is off.",
+                        fontSize = 12.sp,
+                        color = DoomMuted,
+                    )
+                }
+                Switch(checked = state.keepPcConnection, onCheckedChange = { state.setKeepPcConnection(it) })
+            }
+            Text("A persistent notification provides a Stop connection action. Android may still stop background work if the app is force-stopped or the device restricts it.", fontSize = 11.sp, color = DoomMuted)
+        }
+
+        DrCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
                     Text("Speak replies aloud", fontWeight = FontWeight.Bold)
                     Text("Victor reads replies with Android text-to-speech.", fontSize = 12.sp, color = DoomMuted)
                 }
@@ -940,17 +1024,8 @@ private fun SettingsScreen(
         }
 
         DrCard {
-            Text("Default assistant", fontWeight = FontWeight.Bold)
-            Text(
-                "The VoiceInteractionService role and background wake word arrive in Release 3. Dr Doom listens only while you hold Speak in the Victor screen.",
-                fontSize = 12.sp,
-                color = DoomMuted,
-            )
-        }
-
-        DrCard {
             Text("About", fontWeight = FontWeight.Bold)
-            Text("Dr Doom 1.1.0 (Release 2)", fontSize = 12.sp, color = DoomInk)
+            Text("Dr Doom 1.2.0 (Release 3)", fontSize = 12.sp, color = DoomInk)
             Text("Package com.drdoom.mobile · Android ${Build.VERSION.RELEASE}", fontSize = 12.sp, color = DoomMuted)
             Text("Device id ${state.identity.deviceId}", fontSize = 12.sp, color = DoomMuted)
             Text(
