@@ -237,7 +237,7 @@ class VictorWakeService : Service() {
             }
             // Notify only after AudioRecord and the sherpa stream have been
             // released, so SpeechRecognizer cannot race the wake microphone.
-            if (detectedKeyword.isNotEmpty() && enabled && !isDestroyed) {
+            if (detectedKeyword.isNotEmpty() && enabled) {
                 onWakeDetected(detectedKeyword)
             }
         }, "VictorWakeWord")
