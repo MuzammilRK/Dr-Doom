@@ -25,15 +25,17 @@ import com.k2fsa.sherpa.onnx.KeywordSpotter
 import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * User-enabled local wake-word listener.
+ * User-enabled, on-device Victor wake-word listener.
  *
- * Audio is processed on-device by sherpa-onnx. The service is started only
- * from a visible user action after microphone permission is granted. Its
- * ongoing notification exposes a Stop action. On a wake hit the service
- * releases AudioRecord so Android speech recognition can take the microphone.
+ * sherpa-onnx's Android Java API takes filesystem paths. Copy the packaged
+ * assets once into private app storage before constructing KeywordSpotter.
+ * The microphone is active only while this user-enabled foreground service
+ * is running; Android displays a persistent notification with a Stop action.
  */
 class VictorWakeService : Service() {
     companion object {
@@ -51,16 +53,25 @@ class VictorWakeService : Service() {
         private const val MODEL_ENCODER = "encoder-epoch-12-avg-2-chunk-16-left-64.onnx"
         private const val MODEL_DECODER = "decoder-epoch-12-avg-2-chunk-16-left-64.onnx"
         private const val MODEL_JOINER = "joiner-epoch-12-avg-2-chunk-16-left-64.onnx"
+        private const val MODEL_TOKENS = "tokens.txt"
+        private const val MODEL_KEYWORDS = "keywords-victor.txt"
+        private const val MODEL_MARKER = ".drdoom-model-v1"
 
         fun enable(context: android.content.Context) {
-            ContextCompat.startForegroundService(context, Intent(context, VictorWakeService::class.java).setAction(ACTION_ENABLE))
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, VictorWakeService::class.java).setAction(ACTION_ENABLE),
+            )
         }
+
         fun disable(context: android.content.Context) {
             context.startService(Intent(context, VictorWakeService::class.java).setAction(ACTION_DISABLE))
         }
+
         fun pauseForConversation(context: android.content.Context) {
             context.startService(Intent(context, VictorWakeService::class.java).setAction(ACTION_PAUSE))
         }
+
         fun resumeAfterConversation(context: android.content.Context) {
             context.startService(Intent(context, VictorWakeService::class.java).setAction(ACTION_RESUME))
         }
@@ -73,6 +84,10 @@ class VictorWakeService : Service() {
     @Volatile private var pausedForConversation = false
     private var spotter: KeywordSpotter? = null
     private val store by lazy { PairingStore(applicationContext) }
+
+    private val modelAssets = listOf(
+        MODEL_ENCODER, MODEL_DECODER, MODEL_JOINER, MODEL_TOKENS, MODEL_KEYWORDS,
+    )
 
     override fun onCreate() {
         super.onCreate()
@@ -99,7 +114,11 @@ class VictorWakeService : Service() {
                 if (enabled && store.alwaysListenEnabled()) {
                     pausedForConversation = false
                     showNotification("Victor is listening on this phone")
-                    startAudio()
+                    try {
+                        startAudio()
+                    } catch (err: Exception) {
+                        fail("Wake-word listener could not resume: " + (err.message ?: "audio input failed") + ".")
+                    }
                 }
             }
             ACTION_ENABLE -> {
@@ -115,37 +134,88 @@ class VictorWakeService : Service() {
                     ensureSpotter()
                     startAudio()
                 } catch (err: Exception) {
-                    fail("Wake-word model could not start: ${err.message ?: "model initialisation failed"}.")
+                    fail("Wake-word model could not start: " + (err.message ?: "model initialisation failed") + ".")
                 }
             }
         }
         return START_STICKY
     }
 
+    /**
+     * Copy assets into ordinary private files. The ONNX Java API accepts
+     * filesystem paths, not Android AssetManager paths. A marker avoids
+     * copying the approximately 13 MB encoder on every service start.
+     */
+    private fun ensureModelFiles(): File {
+        val target = File(File(filesDir, "models"), MODEL_DIR)
+        val marker = File(target, MODEL_MARKER)
+        val filesValid = modelAssets.all { name ->
+            val file = File(target, name)
+            file.isFile && file.length() > if (name == MODEL_KEYWORDS) 4L else 128L
+        }
+        if (marker.isFile && filesValid) return target
+
+        val staging = File(target.parentFile, MODEL_DIR + ".staging")
+        staging.deleteRecursively()
+        if (!staging.mkdirs() && !staging.isDirectory) {
+            throw IllegalStateException("Could not create the private wake-word model directory.")
+        }
+
+        try {
+            modelAssets.forEach { name ->
+                assets.open(MODEL_DIR + "/" + name).use { input ->
+                    FileOutputStream(File(staging, name)).use { output -> input.copyTo(output) }
+                }
+            }
+            val stagedFilesValid = modelAssets.all { name ->
+                val file = File(staging, name)
+                file.isFile && file.length() > if (name == MODEL_KEYWORDS) 4L else 128L
+            }
+            if (!stagedFilesValid) {
+                throw IllegalStateException("One or more packaged Victor wake-word model files are incomplete.")
+            }
+            File(staging, MODEL_MARKER).writeText("1")
+            target.deleteRecursively()
+            if (!staging.renameTo(target)) {
+                throw IllegalStateException("Could not install the wake-word model in private app storage.")
+            }
+            return target
+        } catch (err: Exception) {
+            staging.deleteRecursively()
+            throw err
+        }
+    }
+
     private fun ensureSpotter() {
         if (spotter != null) return
-        val dir = MODEL_DIR
-        val config = KeywordSpotterConfig(
-            featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
-            modelConfig = OnlineModelConfig(
-                transducer = OnlineTransducerModelConfig(
-                    encoder = "$dir/$MODEL_ENCODER",
-                    decoder = "$dir/$MODEL_DECODER",
-                    joiner = "$dir/$MODEL_JOINER",
-                ),
-                tokens = "$dir/tokens.txt",
-                numThreads = 2,
-                debug = false,
-                provider = "cpu",
-                modelType = "zipformer2",
-            ),
-            keywordsFile = "$dir/keywords-victor.txt",
-            keywordsScore = 1.6f,
-            keywordsThreshold = 0.201f,
-            maxActivePaths = 4,
-            numTrailingBlanks = 0,
-        )
-        spotter = KeywordSpotter(assetManager = assets, config = config)
+        val dir = ensureModelFiles().absolutePath
+        val featureConfig = FeatureConfig.builder()
+            .setSampleRate(SAMPLE_RATE)
+            .setFeatureDim(80)
+            .build()
+        val transducer = OnlineTransducerModelConfig.builder()
+            .setEncoder(File(dir, MODEL_ENCODER).absolutePath)
+            .setDecoder(File(dir, MODEL_DECODER).absolutePath)
+            .setJoiner(File(dir, MODEL_JOINER).absolutePath)
+            .build()
+        val modelConfig = OnlineModelConfig.builder()
+            .setTransducer(transducer)
+            .setTokens(File(dir, MODEL_TOKENS).absolutePath)
+            .setNumThreads(2)
+            .setDebug(false)
+            .setProvider("cpu")
+            .setModelType("zipformer2")
+            .build()
+        val config = KeywordSpotterConfig.builder()
+            .setFeatureConfig(featureConfig)
+            .setOnlineModelConfig(modelConfig)
+            .setKeywordsFile(File(dir, MODEL_KEYWORDS).absolutePath)
+            .setKeywordsScore(1.6f)
+            .setKeywordsThreshold(0.201f)
+            .setMaxActivePaths(4)
+            .setNumTrailingBlanks(0)
+            .build()
+        spotter = KeywordSpotter(config)
     }
 
     private fun startAsForeground() {
@@ -160,7 +230,7 @@ class VictorWakeService : Service() {
     private fun startAudio() {
         if (!enabled || pausedForConversation || running.get()) return
         val engine = spotter ?: throw IllegalStateException("Wake-word model is not loaded.")
-        val stream = engine.createStream()
+        val stream = engine.createStream("")
         if (stream.ptr == 0L) throw IllegalStateException("Could not create the wake-word audio stream.")
 
         val minBytes = AudioRecord.getMinBufferSize(
@@ -170,6 +240,7 @@ class VictorWakeService : Service() {
             stream.release()
             throw IllegalStateException("Android could not determine a valid microphone buffer size.")
         }
+
         val recorder = AudioRecord(
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
             SAMPLE_RATE,
@@ -209,7 +280,7 @@ class VictorWakeService : Service() {
                         continue
                     }
                     val samples = FloatArray(count) { index -> pcm[index] / 32768.0f }
-                    stream.acceptWaveform(samples, sampleRate = SAMPLE_RATE)
+                    stream.acceptWaveform(samples, SAMPLE_RATE)
                     while (engine.isReady(stream)) {
                         engine.decode(stream)
                         val keyword = engine.getResult(stream).keyword.trim()
@@ -222,24 +293,23 @@ class VictorWakeService : Service() {
                             break
                         }
                     }
+                    if (detectedKeyword.isNotEmpty()) break
                 }
             } catch (err: Exception) {
                 if (enabled && !pausedForConversation) {
-                    fail("Microphone listening stopped: ${err.message ?: "audio input failed"}.")
+                    fail("Microphone listening stopped: " + (err.message ?: "audio input failed") + ".")
                 }
             } finally {
                 running.set(false)
-                try { if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder.stop() } catch (_: Exception) { }
+                try {
+                    if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder.stop()
+                } catch (_: Exception) { }
                 try { recorder.release() } catch (_: Exception) { }
                 if (audioRecord === recorder) audioRecord = null
                 try { stream.release() } catch (_: Exception) { }
                 if (audioThread === Thread.currentThread()) audioThread = null
             }
-            // Notify only after AudioRecord and the sherpa stream have been
-            // released, so SpeechRecognizer cannot race the wake microphone.
-            if (detectedKeyword.isNotEmpty() && enabled) {
-                onWakeDetected(detectedKeyword)
-            }
+            if (detectedKeyword.isNotEmpty() && enabled) onWakeDetected(detectedKeyword)
         }, "VictorWakeWord")
         audioThread = thread
         thread.start()
