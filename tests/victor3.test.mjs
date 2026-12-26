@@ -229,7 +229,14 @@ test("every new repo archive is unpacked and listed with its real state", () => 
   const integrations = require("../electron/integrations.cjs");
   const list = integrations.list();
   assert.equal(list.sources.length, 15);
-  assert.ok(list.sources.every((s) => s.installed), "every vendor folder has files");
+  // Vendor archives are intentionally git-ignored, so source-only CI may not
+  // have them. The integration registry must accurately report that state.
+  for (const source of list.sources) {
+    const folder = path.join(root, source.folder);
+    let expectedInstalled = false;
+    try { expectedInstalled = fs.existsSync(folder) && fs.readdirSync(folder).length > 0; } catch { expectedInstalled = false; }
+    assert.equal(source.installed, expectedInstalled, source.id + " reports the real vendor folder state");
+  }
   const active = list.sources.filter((s) => s.mode === "active").map((s) => s.id);
   for (const id of ["sherpa-onnx", "ollama", "llama.cpp"]) assert.ok(active.includes(id), `${id} is active`);
   for (const source of list.sources) {
@@ -237,8 +244,15 @@ test("every new repo archive is unpacked and listed with its real state", () => 
     assert.ok(source.role.length > 5);
     assert.ok(source.usedBy.length > 5);
   }
-  // The wake model, VAD model and Silero source are present on this PC.
-  assert.ok(fs.existsSync(path.join(root, "electron", "models", "vad", "silero_vad.onnx")));
+  // VAD remains optional in a source-only checkout; when installed, its model
+  // must be readable and the service must report it as ready.
+  const vadModel = path.join(root, "electron", "models", "vad", "silero_vad.onnx");
+  const vad = require("../electron/audio/vad.cjs");
+  if (fs.existsSync(vadModel)) {
+    assert.equal(vad.status().ok, true);
+  } else {
+    assert.equal(vad.status().reason, "not-installed");
+  }
 });
 
 test("spoken commands are cleaned and matched, including WhatsApp and multi-step orders", () => {
