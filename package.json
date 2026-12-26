@@ -12,8 +12,9 @@
     "build": "tsc --noEmit && vite build",
     "test": "node --test tests/",
     "start": "electron .",
+    "prepare:kws": "node scripts/prepare-kws-model.cjs",
     "prepack:win": "node scripts/prepack.cjs",
-    "pack": "npm run build && node scripts/prepack.cjs && electron-builder --win"
+    "pack": "npm run build && npm run prepare:kws && node scripts/prepack.cjs && electron-builder --win"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.4.0",
@@ -61,7 +62,6 @@
       "node_modules/sherpa-onnx-node/**",
       "node_modules/sherpa-onnx-win-x64/**",
       "electron/ocr-data/**",
-      "electron/models/**",
       "electron/tts.ps1",
       "electron/voices.ps1"
     ],
@@ -75,6 +75,17 @@
       {
         "from": "system automation/freefall-main/freefall-main/src",
         "to": "freefall/src"
+      },
+      {
+        "from": "electron/models/kws",
+        "to": "models/kws",
+        "filter": [
+          "**/encoder-*.onnx",
+          "**/decoder-*.onnx",
+          "**/joiner-*.onnx",
+          "**/tokens.txt",
+          "**/keywords-victor.txt"
+        ]
       }
     ],
     "win": {
