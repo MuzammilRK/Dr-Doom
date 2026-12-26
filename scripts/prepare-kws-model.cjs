@@ -19,6 +19,7 @@ const PREPARED = [
   "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
   "tokens.txt",
   "keywords-victor.txt",
+  "README.md",
 ];
 
 function log(message) { console.log("[prepare-kws] " + message); }
@@ -59,17 +60,29 @@ function download(url, destination, redirects = 0) {
         reject(new Error("Model download failed with HTTP " + status + "."));
         return;
       }
-      const output = fs.createWriteStream(destination);
+      const partial = destination + ".partial";
+      try { fs.rmSync(partial, { force: true }); } catch { /* ignore */ }
+      const output = fs.createWriteStream(partial);
       let received = 0;
       response.on("data", (chunk) => {
         received += chunk.length;
         if (received > 250 * 1024 * 1024) response.destroy(new Error("Wake-word archive exceeded the 250 MB safety limit."));
       });
       response.on("error", (err) => output.destroy(err));
-      output.on("error", reject);
+      output.on("error", (err) => {
+        try { fs.rmSync(partial, { force: true }); } catch { /* ignore */ }
+        reject(err);
+      });
       output.on("finish", () => output.close(() => {
-        if (received < 1024 * 1024) reject(new Error("Downloaded archive is unexpectedly small (" + received + " bytes)."));
-        else resolve({ bytes: received });
+        if (received < 1024 * 1024) {
+          try { fs.rmSync(partial, { force: true }); } catch { /* ignore */ }
+          reject(new Error("Downloaded archive is unexpectedly small (" + received + " bytes)."));
+        } else {
+          try {
+            fs.renameSync(partial, destination);
+            resolve({ bytes: received });
+          } catch (err) { reject(err); }
+        }
       }));
       response.pipe(output);
     });
@@ -178,7 +191,7 @@ async function main() {
       "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
       "decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
       "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-      "tokens.txt", "bpe.model",
+      "tokens.txt", "bpe.model", "README.md",
     ];
     const sourceFiles = {};
     for (const name of sourceNames) {
@@ -193,6 +206,7 @@ async function main() {
       fs.copyFileSync(sourceFiles[name], path.join(staged, name));
     }
     generateKeywords(path.join(staged, "tokens.txt"), sourceFiles["bpe.model"], path.join(staged, "keywords-victor.txt"));
+    fs.copyFileSync(sourceFiles["README.md"], path.join(staged, "README.md"));
 
     for (const name of PREPARED) {
       const full = path.join(staged, name);
