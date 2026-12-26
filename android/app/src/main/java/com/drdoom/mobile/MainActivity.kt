@@ -52,6 +52,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::appState.isInitialized) appState.refreshBackgroundSettings()
+    }
+
     private fun registerWakeReceiver() {
         if (receiverRegistered) return
         val filter = IntentFilter().apply {
