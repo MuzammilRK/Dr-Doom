@@ -56,14 +56,31 @@ const LANGUAGES = [
   { code: "de", label: "German" },
 ];
 
+function resolveModelDir(options = {}) {
+  const custom = options.customPath || process.env.RADHA_STT_MODEL;
+  if (custom) return path.resolve(custom);
+
+  // Electron extraResources are outside app.asar and are the canonical
+  // installed location for the Whisper model.
+  const resourcesPath = options.resourcesPath || process.resourcesPath || "";
+  if (resourcesPath) {
+    const external = path.join(resourcesPath, "models", MODEL_ID);
+    if (fs.existsSync(external)) return external;
+  }
+
+  // Backward compatibility for development builds and older installers
+  // that unpacked electron/models alongside app.asar.
+  const dirname = options.dirname || __dirname;
+  const unpacked = dirname.replace(/app\\.asar([\\\\/])/, "app.asar.unpacked$1");
+  if (unpacked !== dirname) {
+    const legacy = path.join(unpacked, "models", MODEL_ID);
+    if (fs.existsSync(legacy)) return legacy;
+  }
+  return path.join(dirname, "models", MODEL_ID);
+}
+
 function modelDir() {
-  const custom = process.env.RADHA_STT_MODEL;
-  if (custom) return custom;
-  // Native sherpa-onnx cannot open files inside app.asar. A packaged app
-  // must use the real files in app.asar.unpacked.
-  const base = __dirname.replace(/app\.asar([\\/])/, "app.asar.unpacked$1");
-  if (base !== __dirname) return path.join(base, "models", MODEL_ID);
-  return path.join(__dirname, "models", MODEL_ID);
+  return resolveModelDir();
 }
 
 function languageToIso(language) {
@@ -158,7 +175,10 @@ function status() {
       local: true,
       languages: LANGUAGES,
       reason: "not-installed",
-      error: `Local speech recognition is not ready: ${what} is missing. Run "npm install" or restore electron/models/${MODEL_ID}.`,
+      missingFiles: missing.map((file) => path.basename(file)),
+      error: missing.includes("sherpa-onnx-node")
+        ? "Local speech recognition is not ready: the sherpa-onnx native engine is missing. Repair the Dr Doom installation or run npm install in the development checkout."
+        : "Local speech recognition is not ready: Whisper-small model files are missing (" + missing.map((file) => path.basename(file)).join(", ") + "). Reinstall the latest Dr Doom build, or run npm run prepare:whisper before npm run pack in a development checkout.",
     };
   }
   return {
@@ -296,4 +316,4 @@ async function transcribe(payload = {}) {
   }
 }
 
-module.exports = { transcribe, status, languageToIso, LANGUAGES, MODEL_ID, ENGINE };
+module.exports = { transcribe, status, languageToIso, LANGUAGES, MODEL_ID, ENGINE, resolveModelDir, modelPath, missingFiles };
