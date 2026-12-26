@@ -229,6 +229,13 @@ class VictorWakeService : Service() {
 
     private fun startAudio() {
         if (!enabled || pausedForConversation || running.get()) return
+        val previousWorker = audioThread
+        if (previousWorker != null && previousWorker.isAlive && previousWorker !== Thread.currentThread()) {
+            previousWorker.join(1200L)
+            if (previousWorker.isAlive) {
+                throw IllegalStateException("The previous microphone session is still releasing the audio device.")
+            }
+        }
         val engine = spotter ?: throw IllegalStateException("Wake-word model is not loaded.")
         val stream = engine.createStream("")
         if (stream.ptr == 0L) throw IllegalStateException("Could not create the wake-word audio stream.")
@@ -329,6 +336,14 @@ class VictorWakeService : Service() {
                 if (it.recordingState == AudioRecord.RECORDSTATE_RECORDING) it.stop()
             }
         } catch (_: Exception) { }
+        val worker = audioThread
+        if (worker != null && worker !== Thread.currentThread() && worker.isAlive) {
+            try {
+                worker.join(1200L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
     }
 
     private fun fail(message: String) {
